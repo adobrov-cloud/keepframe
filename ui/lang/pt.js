@@ -30,7 +30,7 @@ STRINGS.pt = {
   welcome_go: 'Começar', change: 'Alterar…', reveal: 'Mostrar no Finder', reveal_other: 'Mostrar na pasta',
 
   import_title: 'Importar do cartão',
-  import_sub: 'As fotos novas são copiadas para pastas por dia, e os RAW para uma pasta vizinha «… RAW». Cada cópia é conferida por checksum.',
+  import_sub: 'As fotos novas são copiadas para pastas por dia, e os RAW para uma pasta «… RAW» dentro da pasta do dia. Cada cópia é conferida por checksum.',
   no_card: 'Insira um cartão de memória', no_card_sub: 'Conecte um leitor de cartão — o app encontra o cartão sozinho.',
   card_used: (used, total) => `${used} usados de ${total}`,
   eject: 'Ejetar', ejected: n => `«${n}» ejetado — pode retirar`,

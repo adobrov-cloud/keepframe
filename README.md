@@ -22,7 +22,7 @@ A day of shooting easily produces hundreds of frames: bursts of near-identical s
 
 Keepframe turns that into a routine of a few minutes:
 
-1. **Insert the card** — new shots are copied into per-day folders, each copy verified by SHA-256.
+1. **Insert the card** — new shots are copied into per-day folders (`2026-12-06`, with RAW files in `2026-12-06/2026-12-06 RAW`), each copy verified by SHA-256.
 2. **Swipe** — keep or reject every new shot, or let the app find bursts and blurry frames for you.
 3. **Verify** — the app compares every file on the card with the library by content and tells you plainly: *safe to format*.
 

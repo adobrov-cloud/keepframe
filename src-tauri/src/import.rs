@@ -110,7 +110,8 @@ pub fn scan<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, offset
             name,
             size,
             date: dt.format("%Y-%m-%d").to_string(),
-            dest_dir: if kind == "raw" { format!("{folder} RAW") } else { folder },
+            // RAW files go into a "<day> RAW" folder inside the day folder.
+            dest_dir: if kind == "raw" { format!("{folder}/{folder} RAW") } else { folder },
             kind: kind.into(),
         });
     }
@@ -121,7 +122,7 @@ pub fn scan<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, offset
         if days.last().map(|d| d.date != it.date).unwrap_or(true) {
             days.push(Day {
                 date: it.date.clone(),
-                folder: it.dest_dir.trim_end_matches(" RAW").to_string(),
+                folder: day_of(&it.dest_dir),
                 ..Default::default()
             });
         }
@@ -234,7 +235,7 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, items: Vec<Item>, lib: &str, b
                 }
                 rep.copied += 1;
                 rep.bytes += it.size;
-                folders.insert(it.dest_dir.trim_end_matches(" RAW").to_string());
+                folders.insert(day_of(&it.dest_dir));
                 if it.kind == "photo" || it.kind == "raw" {
                     shots.push((it.date.clone(), dst.clone()));
                 }
@@ -302,4 +303,9 @@ pub fn backup_sync<R: tauri::Runtime>(app: &AppHandle<R>, lib: &str, backup: &st
     }
     emit(app, "backup", total, total, "@done");
     Ok(rep)
+}
+
+/// The day folder of an import destination ("2026-12-06" for both "2026-12-06" and "2026-12-06/2026-12-06 RAW").
+fn day_of(dest_dir: &str) -> String {
+    dest_dir.split('/').next().unwrap_or(dest_dir).to_string()
 }

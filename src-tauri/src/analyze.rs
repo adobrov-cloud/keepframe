@@ -196,7 +196,8 @@ fn analyze_one(cache: &Path, p: &Path, lib: &Path, meta: &fs::Metadata) -> Optio
         7 | 8 => (v, 1.0 - u),
         _ => (u, v),
     };
-    let rel_parent = p.parent()?.strip_prefix(lib).ok()?.to_string_lossy().to_string();
+    // RAW-only shots count as part of their day folder, not of its "… RAW" folder.
+    let rel_parent = photo_dir_of(p.parent()?).strip_prefix(lib).ok()?.to_string_lossy().to_string();
     let (w, h) = img.dimensions();
     let rotated = matches!(orient, 5..=8);
     Some(Rec {
@@ -241,8 +242,7 @@ fn shots(lib: &Path) -> Vec<PathBuf> {
                 return false;
             }
             let dir = p.parent().unwrap();
-            let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let base = name.strip_suffix(" RAW").map(|b| dir.with_file_name(b)).unwrap_or_else(|| dir.to_path_buf());
+            let base = photo_dir_of(dir);
             !have.contains(&key(&base, p)) && !have.contains(&key(dir, p))
         })
         .cloned()
@@ -266,7 +266,13 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, cache_dir: &Path, lib: &str) -
         .filter_map(|(p, m)| {
             let key = p.to_string_lossy().to_string();
             let r = match cache.get(&key) {
-                Some(r) if r.size == m.len() && r.mtime == mtime_secs(m) && r.ver >= REC_VER => Some(r.clone()),
+                Some(r) if r.size == m.len() && r.mtime == mtime_secs(m) && r.ver >= REC_VER => {
+                    let mut r = r.clone();
+                    if let Some(f) = p.parent().and_then(|d| photo_dir_of(d).strip_prefix(lib).ok().map(|f| f.to_string_lossy().to_string())) {
+                        r.folder = f;
+                    }
+                    Some(r)
+                }
                 _ => analyze_one(cache_dir, p, lib, m),
             };
             let d = done.fetch_add(1, Ordering::Relaxed) + 1;

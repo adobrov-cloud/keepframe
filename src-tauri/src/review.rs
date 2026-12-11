@@ -49,7 +49,8 @@ pub fn review_dir(lib: &Path, folder: &str) -> Result<PathBuf, String> {
     Ok(lib.join(folder))
 }
 
-/// Move the given photos — plus RAW/sidecar files with the same name in the sibling "<folder> RAW" — into the review folder.
+/// Move the given photos — plus RAW/sidecar files with the same name in their "<folder> RAW" folder — into the review folder,
+/// keeping the same layout inside it.
 pub fn move_to_review(lib: &str, folder: &str, paths: Vec<String>) -> Result<usize, String> {
     let lib = Path::new(lib);
     let root = review_dir(lib, folder)?;
@@ -60,11 +61,10 @@ pub fn move_to_review(lib: &str, folder: &str, paths: Vec<String>) -> Result<usi
         let Some(parent_rel) = rel.parent() else { continue };
         let mut pairs = vec![(src.clone(), root.join(rel))];
 
-        let raw_dir_name = format!("{} RAW", parent_rel.file_name().map(|s| s.to_string_lossy()).unwrap_or_default());
-        let raw_rel = parent_rel.with_file_name(&raw_dir_name);
+        let [inside, beside] = raw_dirs_of(parent_rel);
         let st = stem(&src);
         // RAW files and XMP sidecars travel with the photo.
-        for (dir_rel, raw_only) in [(raw_rel.clone(), false), (parent_rel.to_path_buf(), true)] {
+        for (dir_rel, raw_only) in [(inside, false), (beside, false), (parent_rel.to_path_buf(), true)] {
             if let Ok(rd) = fs::read_dir(lib.join(&dir_rel)) {
                 for e in rd.flatten() {
                     let q = e.path();
@@ -126,7 +126,7 @@ pub struct ReviewItem {
     pub folder: String,
     pub name: String,
     pub size: u64,
-    /// RAW files waiting next to it in "<folder> RAW".
+    /// RAW files waiting with it in "<folder> RAW".
     pub raws: u32,
     pub raw_size: u64,
 }
@@ -162,10 +162,6 @@ fn sidecars_in(dir: &Path, st: &str, except: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn raw_sibling(dir: &Path) -> PathBuf {
-    dir.with_file_name(format!("{} RAW", dir.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()))
-}
-
 /// Everything sitting in "_на проверку (…)" folders, photos and videos first-class, RAWs attached to their JPG.
 pub fn list_review(lib: &str) -> Vec<ReviewItem> {
     let lib = Path::new(lib);
@@ -178,20 +174,22 @@ pub fn list_review(lib: &str) -> Vec<ReviewItem> {
             // A RAW rides along with its photo; only RAW-only shots are listed on their own.
             if is_raw(&p) {
                 let dir = p.parent().unwrap();
-                let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let base = name.strip_suffix(" RAW").map(|b| dir.with_file_name(b)).unwrap_or_else(|| dir.to_path_buf());
+                let base = photo_dir_of(dir);
                 if photos.contains(&(base, stem(&p))) || photos.contains(&(dir.to_path_buf(), stem(&p))) {
                     continue;
                 }
             }
-            let Ok(rel) = p.strip_prefix(&root) else { continue };
+            if !p.starts_with(&root) {
+                continue;
+            }
             let parent = p.parent().unwrap();
-            let raws = raws_for(&raw_sibling(parent), &stem(&p));
+            let raws: Vec<PathBuf> = raw_dirs_of(parent).iter().flat_map(|d| raws_for(d, &stem(&p))).collect();
             out.push(ReviewItem {
                 path: p.to_string_lossy().into(),
                 kind: kind.clone(),
                 dir: root.file_name().unwrap().to_string_lossy().into(),
-                folder: rel.parent().map(|r| r.to_string_lossy().to_string()).unwrap_or_default(),
+                // A RAW-only shot belongs to its day folder, not to the "… RAW" folder inside it.
+                folder: photo_dir_of(parent).strip_prefix(&root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default(),
                 name: p.file_name().unwrap().to_string_lossy().into(),
                 size: fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
                 raws: raws.len() as u32,
@@ -227,12 +225,14 @@ pub fn restore(lib: &str, paths: Vec<String>) -> Result<usize, String> {
         let rel_dir = src.parent().unwrap().strip_prefix(root).map_err(err)?.to_path_buf();
         let dest_dir = lib_folder(lib, &rel_dir);
         let mut pairs = vec![(src.clone(), dest_dir.clone())];
-        let raw_src = raw_sibling(src.parent().unwrap());
         for q in sidecars_in(src.parent().unwrap(), &stem(&src), &src) {
             pairs.push((q, dest_dir.clone()));
         }
-        for q in raws_for(&raw_src, &stem(&src)).into_iter().chain(sidecars_in(&raw_src, &stem(&src), &src)) {
-            pairs.push((q, raw_sibling(&dest_dir)));
+        // RAWs go back into the day folder's "… RAW" folder, wherever they waited in review.
+        for raw_src in raw_dirs_of(src.parent().unwrap()) {
+            for q in raws_for(&raw_src, &stem(&src)).into_iter().chain(sidecars_in(&raw_src, &stem(&src), &src)) {
+                pairs.push((q, raw_dir_of(&dest_dir)));
+            }
         }
         for (from, dir) in pairs {
             if !from.exists() {

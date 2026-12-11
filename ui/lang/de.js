@@ -30,7 +30,7 @@ STRINGS.de = {
   welcome_go: 'Los geht’s', change: 'Ändern…', reveal: 'Im Finder zeigen', reveal_other: 'Im Ordner zeigen',
 
   import_title: 'Import von der Karte',
-  import_sub: 'Neue Aufnahmen werden in Ordner pro Aufnahmetag kopiert, RAW-Dateien in einen benachbarten Ordner „… RAW“. Jede Kopie wird per Prüfsumme verifiziert.',
+  import_sub: 'Neue Aufnahmen werden in Ordner pro Aufnahmetag kopiert, RAW-Dateien in einen Ordner „… RAW“ im Tagesordner. Jede Kopie wird per Prüfsumme verifiziert.',
   no_card: 'Speicherkarte einlegen', no_card_sub: 'Schließe einen Kartenleser an – die App findet die Karte von selbst.',
   card_used: (used, total) => `${used} von ${total} belegt`,
   eject: 'Auswerfen', ejected: n => `„${n}“ ausgeworfen – kann entfernt werden`,

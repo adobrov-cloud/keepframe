@@ -379,8 +379,10 @@ mod tests {
 
         let vids = crate::analyze::videos(&lib);
         println!("videos: {:?}", vids.iter().map(|v| (&v.folder, &v.name)).collect::<Vec<_>>());
-        let poster = crate::analyze::thumb(Path::new(&lib).join(".thumbcache").as_path(), Path::new(&vids[0].path), 480);
-        println!("video poster: {poster:?}");
+        if let Some(v) = vids.first() {
+            let poster = crate::analyze::thumb(Path::new(&lib).join(".thumbcache").as_path(), Path::new(&v.path), 480);
+            println!("video poster: {poster:?}");
+        }
         // Ratings and labels land in the RAW's XMP sidecar.
         let jpg_with_raw = recs.iter().find(|r| r.name.ends_with(".JPG") && !crate::meta::raws_of(Path::new(&r.path)).is_empty()).unwrap();
         crate::meta::set(&lib, &[jpg_with_raw.path.clone()], Some(4), Some("Red".into())).unwrap();

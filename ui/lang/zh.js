@@ -29,7 +29,7 @@ STRINGS.zh = {
   welcome_go: '开始使用', change: '更改…', reveal: '在 Finder 中显示', reveal_other: '在文件夹中显示',
 
   import_title: '从存储卡导入',
-  import_sub: '新照片会拷贝到按拍摄日期命名的文件夹，RAW 文件放入同级的“… RAW”文件夹。每个副本都会通过校验和核对。',
+  import_sub: '新照片会拷贝到按拍摄日期命名的文件夹，RAW 文件放入当天文件夹内的“… RAW”文件夹。每个副本都会通过校验和核对。',
   no_card: '请插入存储卡', no_card_sub: '通过读卡器连接存储卡，App 会自动找到它。',
   card_used: (used, total) => `已用 ${used}，共 ${total}`,
   eject: '推出', ejected: n => `“${n}”已推出，可以安全取出`,

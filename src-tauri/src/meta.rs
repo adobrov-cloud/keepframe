@@ -75,15 +75,15 @@ pub fn rekey(lib: &Path, from: &Path, to: &Path) {
     }
 }
 
-/// RAW files shot together with `p` (same name, in "<folder> RAW" or next to it).
+/// RAW files shot together with `p` (same name, in its "<folder> RAW" folder or next to it).
 pub fn raws_of(p: &Path) -> Vec<PathBuf> {
     if is_raw(p) {
         return vec![p.to_path_buf()];
     }
     let dir = p.parent().unwrap();
-    let raw_dir = dir.with_file_name(format!("{} RAW", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
     let st = stem(p);
-    [raw_dir, dir.to_path_buf()]
+    let [inside, beside] = raw_dirs_of(dir);
+    [inside, beside, dir.to_path_buf()]
         .iter()
         .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()))
         .filter(|q| is_raw(q) && stem(q) == st)
@@ -194,13 +194,7 @@ pub fn record_import_shift(lib: &Path, files: &[PathBuf], secs: i64) -> Result<(
     save(lib, &m)
 }
 
-fn is_day_folder(name: &str) -> bool {
-    let mut it = name.split(' ');
-    matches!((it.next().and_then(|d| d.parse::<u32>().ok()), it.next(), it.next()),
-        (Some(1..=31), Some(m), None) if ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].contains(&m))
-}
-
-/// Shift the capture time of shots by `secs`. Shots in a day folder ("25 Oct") whose day changes move — with their
+/// Shift the capture time of shots by `secs`. Shots in a day folder ("2026-10-25") whose day changes move — with their
 /// RAW and sidecars — to the right day folder; custom-named folders stay as they are. Undoable like any move.
 pub fn shift_time(cache: &Path, lib: &str, paths: &[String], secs: i64) -> Result<usize, String> {
     let lib_p = Path::new(lib);
@@ -220,15 +214,15 @@ pub fn shift_time(cache: &Path, lib: &str, paths: &[String], secs: i64) -> Resul
         m.entry(rel(lib_p, &p)).or_default().shift = shift;
         let when = shot + Duration::seconds(shift);
         let dir = p.parent().unwrap().to_path_buf();
-        let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let (base, in_raw) = match name.strip_suffix(" RAW") {
-            Some(b) => (b.to_string(), true),
-            None => (name.clone(), false),
-        };
+        // A RAW-only shot sits in the day folder's "… RAW" folder; the day folder is what moves.
+        let day_dir = photo_dir_of(&dir);
+        let in_raw = day_dir != dir;
+        let base = day_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let target = day_folder(when.date());
         let mut files: Vec<(PathBuf, PathBuf)> = vec![];
-        if is_day_folder(&base) && target != base && dir.parent() == Some(lib_p) {
-            let new_dir = lib_p.join(if in_raw { format!("{target} RAW") } else { target.clone() });
+        if is_day_folder(&base) && target != base && day_dir.parent() == Some(lib_p) {
+            let new_day = lib_p.join(&target);
+            let new_dir = if in_raw { raw_dir_of(&new_day) } else { new_day.clone() };
             files.push((p.clone(), new_dir.clone()));
             let st = stem(&p);
             for sc in fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
@@ -237,7 +231,7 @@ pub fn shift_time(cache: &Path, lib: &str, paths: &[String], secs: i64) -> Resul
                 }
             }
             if !in_raw {
-                let raw_new = lib_p.join(format!("{target} RAW"));
+                let raw_new = raw_dir_of(&new_day);
                 for r in raws_of(&p) {
                     let r_dir = r.parent().unwrap().to_path_buf();
                     let to = if r_dir == dir { new_dir.clone() } else { raw_new.clone() };

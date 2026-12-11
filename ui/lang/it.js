@@ -30,7 +30,7 @@ STRINGS.it = {
   welcome_go: 'Inizia', change: 'Cambia…', reveal: 'Mostra nel Finder', reveal_other: 'Mostra nella cartella',
 
   import_title: 'Importa dalla scheda',
-  import_sub: 'Le foto nuove vengono copiate in cartelle per giorno, i file RAW in una cartella affiancata «… RAW». Ogni copia è verificata tramite checksum.',
+  import_sub: 'Le foto nuove vengono copiate in cartelle per giorno, i file RAW in una cartella «… RAW» dentro la cartella del giorno. Ogni copia è verificata tramite checksum.',
   no_card: 'Inserisci una scheda di memoria', no_card_sub: 'Collega un lettore di schede: l’app trova la scheda da sola.',
   card_used: (used, total) => `${used} usati su ${total}`,
   eject: 'Espelli', ejected: n => `«${n}» espulsa: puoi rimuoverla`,

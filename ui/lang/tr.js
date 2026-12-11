@@ -30,7 +30,7 @@ STRINGS.tr = {
   welcome_go: 'Başla', change: 'Değiştir…', reveal: 'Finder’da göster', reveal_other: 'Klasörde göster',
 
   import_title: 'Karttan içe aktar',
-  import_sub: 'Yeni kareler çekim gününe göre klasörlere kopyalanır, RAW dosyaları yanındaki “… RAW” klasörüne. Her kopya sağlama toplamıyla doğrulanır.',
+  import_sub: 'Yeni kareler çekim gününe göre klasörlere kopyalanır, RAW dosyaları gün klasörünün içindeki “… RAW” klasörüne. Her kopya sağlama toplamıyla doğrulanır.',
   no_card: 'Bir hafıza kartı tak', no_card_sub: 'Kartı bir kart okuyucuyla bağla — uygulama kendisi bulur.',
   card_used: (used, total) => `${used} dolu · toplam ${total}`,
   eject: 'Çıkar', ejected: n => `Kart “${n}” çıkarıldı — çekebilirsin`,

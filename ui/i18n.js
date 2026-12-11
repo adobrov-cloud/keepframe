@@ -38,7 +38,7 @@ const STRINGS = {
     welcome_go: 'Начать', change: 'Изменить…', reveal: 'Показать в Finder', reveal_other: 'Показать в папке',
 
     import_title: 'Импорт с карты',
-    import_sub: 'Новые кадры копируются в папки по дням съёмки, RAW — в соседнюю папку «… RAW». Каждая копия сверяется по контрольной сумме.',
+    import_sub: 'Новые кадры копируются в папки по дням съёмки, RAW — в папку «… RAW» внутри папки дня. Каждая копия сверяется по контрольной сумме.',
     no_card: 'Вставьте карту памяти', no_card_sub: 'Подключите карту через картридер — приложение найдёт её само.',
     card_used: (used, total) => `занято ${used} из ${total}`,
     eject: 'Извлечь', ejected: n => `Карта «${n}» извлечена — можно доставать`,
@@ -201,7 +201,7 @@ const STRINGS = {
     welcome_go: 'Get started', change: 'Change…', reveal: 'Show in Finder', reveal_other: 'Show in folder',
 
     import_title: 'Import from card',
-    import_sub: 'New shots are copied into per-day folders, RAW files into a sibling “… RAW” folder. Every copy is verified by checksum.',
+    import_sub: 'New shots are copied into per-day folders, RAW files into a “… RAW” folder inside the day folder. Every copy is verified by checksum.',
     no_card: 'Insert a memory card', no_card_sub: 'Connect a card reader — the app will find the card on its own.',
     card_used: (used, total) => `${used} used of ${total}`,
     eject: 'Eject', ejected: n => `“${n}” ejected — safe to remove`,

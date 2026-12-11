@@ -472,7 +472,7 @@ function viewImport(main) {
     const raws = {};
     p.items.forEach(it => {
       if (it.kind === 'photo' && isViewable(it.name)) (byDay[it.dest_dir] ||= []).push(it);
-      if (it.kind === 'raw') (raws[it.dest_dir.replace(/ RAW$/, '')] ||= []).push(it);
+      if (it.kind === 'raw') (raws[it.dest_dir.split('/')[0]] ||= []).push(it);
     });
     for (const [d, list] of Object.entries(raws)) if (!byDay[d]) byDay[d] = list;
     html += `<div class="days">${p.days.map(d => {

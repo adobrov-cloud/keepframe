@@ -30,7 +30,7 @@ STRINGS.es = {
   welcome_go: 'Empezar', change: 'Cambiar…', reveal: 'Mostrar en Finder', reveal_other: 'Mostrar en la carpeta',
 
   import_title: 'Importar desde la tarjeta',
-  import_sub: 'Las fotos nuevas se copian en carpetas por día, y los RAW en una carpeta hermana «… RAW». Cada copia se verifica con una suma de verificación.',
+  import_sub: 'Las fotos nuevas se copian en carpetas por día, y los RAW en una carpeta «… RAW» dentro de la carpeta del día. Cada copia se verifica con una suma de verificación.',
   no_card: 'Inserta una tarjeta de memoria', no_card_sub: 'Conecta un lector de tarjetas: la app encontrará la tarjeta sola.',
   card_used: (used, total) => `${used} usados de ${total}`,
   eject: 'Expulsar', ejected: n => `«${n}» expulsada: ya puedes retirarla`,

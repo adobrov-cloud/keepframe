@@ -30,7 +30,7 @@ STRINGS.fr = {
   welcome_go: 'Commencer', change: 'Modifier…', reveal: 'Afficher dans le Finder', reveal_other: 'Afficher dans le dossier',
 
   import_title: 'Import depuis la carte',
-  import_sub: 'Les nouvelles photos sont copiées dans des dossiers par jour, les fichiers RAW dans un dossier voisin « … RAW ». Chaque copie est vérifiée par somme de contrôle.',
+  import_sub: 'Les nouvelles photos sont copiées dans des dossiers par jour, les fichiers RAW dans un dossier « … RAW » à l’intérieur du dossier du jour. Chaque copie est vérifiée par somme de contrôle.',
   no_card: 'Insère une carte mémoire', no_card_sub: 'Branche un lecteur de cartes : l’appli trouvera la carte toute seule.',
   card_used: (used, total) => `${used} utilisés sur ${total}`,
   eject: 'Éjecter', ejected: n => `« ${n} » éjectée : tu peux la retirer`,

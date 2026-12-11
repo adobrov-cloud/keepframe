@@ -29,7 +29,7 @@ STRINGS.ko = {
   welcome_go: '시작하기', change: '변경…', reveal: 'Finder에서 보기', reveal_other: '폴더에서 보기',
 
   import_title: '카드에서 가져오기',
-  import_sub: '새 사진은 촬영 날짜별 폴더로 복사되고, RAW 파일은 옆의 “… RAW” 폴더로 복사돼요. 모든 복사본은 체크섬으로 검증해요.',
+  import_sub: '새 사진은 촬영 날짜별 폴더로 복사되고, RAW 파일은 날짜 폴더 안의 “… RAW” 폴더로 복사돼요. 모든 복사본은 체크섬으로 검증해요.',
   no_card: '메모리 카드를 삽입하세요', no_card_sub: '카드 리더기를 연결하면 앱이 카드를 자동으로 찾아요.',
   card_used: (used, total) => `${total} 중 ${used} 사용 중`,
   eject: '추출', ejected: n => `“${n}” 추출됨 — 안전하게 분리할 수 있어요`,

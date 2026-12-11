@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use chrono::{NaiveDate, NaiveDateTime};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
@@ -20,8 +20,6 @@ const SKIP_NAMES: &[&str] = &["mediapro.xml", "cueup.xml", "status.xml", "index.
 /// Review folders are named "<prefix> (<kind>)"; both UI languages are recognised.
 pub const REVIEW_PREFIXES: &[&str] = &["_на проверку", "_review"];
 pub const STATE_DIR: &str = ".photo-sorter";
-
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 pub fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
@@ -145,9 +143,41 @@ pub fn mtime_secs(meta: &fs::Metadata) -> i64 {
     filetime::FileTime::from_last_modification_time(meta).unix_seconds()
 }
 
-/// Folder name for a shooting day, e.g. "25 Oct".
+/// Folder name for a shooting day, e.g. "2026-10-25": the year is kept and folders sort by date.
 pub fn day_folder(d: NaiveDate) -> String {
-    format!("{} {}", d.day(), MONTHS[d.month0() as usize])
+    d.format("%Y-%m-%d").to_string()
+}
+
+/// Where the RAW files of a photo folder go: a "<folder> RAW" folder inside it, e.g. "2026-12-06/2026-12-06 RAW".
+pub fn raw_dir_of(dir: &Path) -> PathBuf {
+    dir.join(format!("{} RAW", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
+}
+
+/// Where RAW files of a photo folder may be: inside it (current layout) or beside it (layout before 0.4.2).
+pub fn raw_dirs_of(dir: &Path) -> [PathBuf; 2] {
+    let sibling = dir.with_file_name(format!("{} RAW", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    [raw_dir_of(dir), sibling]
+}
+
+/// The photo folder a "<folder> RAW" folder belongs to (its parent, or its sibling in the old layout);
+/// any other folder is its own photo folder.
+pub fn photo_dir_of(dir: &Path) -> PathBuf {
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let Some(base) = name.strip_suffix(" RAW") else { return dir.to_path_buf() };
+    match dir.parent() {
+        Some(parent) if parent.file_name().is_some_and(|n| n.to_string_lossy() == base) => parent.to_path_buf(),
+        _ => dir.with_file_name(base),
+    }
+}
+
+/// Whether a folder name is a day folder Keepframe made: "2026-10-25", or the older "25 Oct".
+pub fn is_day_folder(name: &str) -> bool {
+    if NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok() && name.len() == 10 {
+        return true;
+    }
+    let mut it = name.split(' ');
+    matches!((it.next().and_then(|d| d.parse::<u32>().ok()), it.next(), it.next()),
+        (Some(1..=31), Some(m), None) if ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].contains(&m))
 }
 
 pub fn hash_file(p: &Path) -> io::Result<String> {
@@ -187,4 +217,33 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
 
 pub fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+#[cfg(test)]
+mod day_folder_tests {
+    use super::*;
+
+    #[test]
+    fn names_sort_by_date() {
+        let d = |y, m, dd| day_folder(NaiveDate::from_ymd_opt(y, m, dd).unwrap());
+        assert_eq!(d(2026, 12, 6), "2026-12-06");
+        assert!(d(2026, 9, 30) < d(2026, 10, 1));
+        assert!(is_day_folder("2026-12-06") && is_day_folder("25 Oct"));
+        assert!(!is_day_folder("2026-09-11 More Kemer") && !is_day_folder("2026-12-06 RAW"));
+    }
+}
+
+#[cfg(test)]
+mod raw_dir_tests {
+    use super::*;
+
+    #[test]
+    fn raw_folder_lives_inside_the_day() {
+        let day = Path::new("/lib/2026-12-06");
+        assert_eq!(raw_dir_of(day), Path::new("/lib/2026-12-06/2026-12-06 RAW"));
+        assert_eq!(raw_dirs_of(day)[1], Path::new("/lib/2026-12-06 RAW"));
+        assert_eq!(photo_dir_of(Path::new("/lib/2026-12-06/2026-12-06 RAW")), day);
+        assert_eq!(photo_dir_of(Path::new("/lib/2026-12-06 RAW")), day);
+        assert_eq!(photo_dir_of(day), day);
+    }
 }

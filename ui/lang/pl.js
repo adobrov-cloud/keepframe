@@ -34,7 +34,7 @@ STRINGS.pl = {
   welcome_go: 'Zaczynamy', change: 'Zmień…', reveal: 'Pokaż w Finderze', reveal_other: 'Pokaż w folderze',
 
   import_title: 'Import z karty',
-  import_sub: 'Nowe zdjęcia są kopiowane do folderów według dnia zdjęć, pliki RAW — do sąsiedniego folderu „… RAW”. Każda kopia jest weryfikowana sumą kontrolną.',
+  import_sub: 'Nowe zdjęcia są kopiowane do folderów według dnia zdjęć, pliki RAW — do folderu „… RAW” wewnątrz folderu dnia. Każda kopia jest weryfikowana sumą kontrolną.',
   no_card: 'Włóż kartę pamięci', no_card_sub: 'Podłącz czytnik kart — aplikacja sama znajdzie kartę.',
   card_used: (used, total) => `zajęte ${used} z ${total}`,
   eject: 'Wysuń', ejected: n => `Karta „${n}” wysunięta — można ją wyjąć`,

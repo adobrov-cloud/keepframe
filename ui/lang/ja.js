@@ -29,7 +29,7 @@ STRINGS.ja = {
   welcome_go: '始める', change: '変更…', reveal: 'Finderで表示', reveal_other: 'フォルダで表示',
 
   import_title: 'カードから読み込み',
-  import_sub: '新しい写真は撮影日ごとのフォルダにコピーされ、RAWは隣の「… RAW」フォルダに入ります。すべてのコピーはチェックサムで検証されます。',
+  import_sub: '新しい写真は撮影日ごとのフォルダにコピーされ、RAWはその日のフォルダ内の「… RAW」フォルダに入ります。すべてのコピーはチェックサムで検証されます。',
   no_card: 'メモリーカードを挿入してください', no_card_sub: 'カードリーダーを接続すると、Appが自動的にカードを見つけます。',
   card_used: (used, total) => `${total}中${used}使用`,
   eject: '取り出す', ejected: n => `「${n}」を取り出しました。安全に取り外せます`,
