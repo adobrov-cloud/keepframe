@@ -67,6 +67,7 @@ const ICON = {
   eject: '<path d="m12 5 7 8H5z"/><path d="M5 18h14"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   share: '<path d="M12 3v12"/><path d="m8 7 4-4 4 4"/><path d="M8 11H6a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-2"/>',
+  print: '<path d="M7 8V3h10v5"/><path d="M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="7" y="14" width="10" height="7" rx="1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 };
 // Keepframe logo: the full app icon, and a bare mark (frame corners + red tick) for the sidebar.
@@ -94,6 +95,7 @@ const state = {
   dupes: { groups: [], i: 0, keep: {} },
   blurry: { items: [], i: 0, dec: new Map(), kept: new Set() },
   mindful: null,
+  print: null,         // print albums; {albums, printed, draft, album, picks, skipped, swipe, final}
   review: { items: null, dir: null, folder: '*', sel: new Set() },
   videos: null,        // videos in the library
   stars: new Set(),    // favourite shots, library-relative paths
@@ -956,7 +958,9 @@ function swipeDecide(S, d) {
   land();
   const card = $('#tcard');
   if (!card || S.i >= S.items.length) return;
+  if (S.allow && !S.allow(d)) return;
   S.dec.set(S.items[S.i].path, d);
+  S.onDecide?.(S.items[S.i], d);
   card.style.transition = 'transform .22s ease-in, opacity .22s';
   card.style.transform = `translateX(${d === 'out' ? -130 : 130}%) rotate(${d === 'out' ? -18 : 18}deg)`;
   card.style.opacity = '0';
@@ -968,10 +972,11 @@ function swipeBack(S) {
   if (!S.i) return;
   S.i--;
   S.dec.delete(S.items[S.i].path);
+  S.onBack?.(S.items[S.i]);
   resetZoom();
   render();
 }
-function dragCard(card, S) {
+function dragCard(card, S, onClick) {
   // While zoomed the card does not swipe: the mouse only steers the zoomed view, a click zooms back out.
   let x0 = null, dx = 0, zoomed = false;
   card.onpointerdown = e => {
@@ -991,6 +996,7 @@ function dragCard(card, S) {
     if (x0 === null) return;
     x0 = null;
     if (!zoomed && Math.abs(dx) > 120) return swipeDecide(S, dx < 0 ? 'out' : 'keep');
+    if (onClick && e.type === 'pointerup' && Math.abs(dx) < 5) { card.style.transform = ''; return onClick(e); }
     // A click without dragging toggles 100% at the clicked spot (Z.u/Z.v follow the cursor).
     if (e.type === 'pointerup' && Math.abs(dx) < 5 && e.target.closest('.tcard') === card && swipeZoom?.card === card) {
       card.style.transform = '';
@@ -1083,6 +1089,411 @@ function applyBlurry() {
   const out = swipeOut(B);
   if (!out.length) { B.stale = true; return render(); }
   return applyMoves('blurry', out);
+}
+
+// ---------- print ----------
+// Print albums. First the album is set up: name, folders, and how to choose: by hand or by filters. By hand means
+// swiping shots and whole bursts (→ print, ← skip); filters take every match at once. Both end in the grid with
+// size and copies. Everything lives in the library's print.json, so an album goes on from the same place later.
+
+const PRINT_FORMATS = ['10x15', '13x18', '20x30'];
+const fmtLabel = f => `${f.replace('x', '×')} ${t('cm')}`;
+const monthOf = r => (r.ts == null ? '' : new Date(r.ts * 1000).toISOString().slice(0, 7));
+
+// Saves are queued, so the last decision always wins on disk.
+let printSaving = Promise.resolve();
+function queuePrint(cmd, args) {
+  args = { library: state.lib, ...args };
+  return (printSaving = printSaving.then(() => invoke(cmd, args)).catch(showError));
+}
+const savePrint = (a = state.print.album) =>
+  queuePrint('save_print_album', { album: { ...a, picks: Object.fromEntries([...a.picks].map(([k, p]) => [k, { ...p }])), skipped: [...a.skipped] } });
+
+async function loadPrint() {
+  await printSaving;
+  const old = state.print, recs = state.recs;
+  const s = await invoke('get_print', { library: state.lib });
+  const albums = s.albums.map(a => ({ ...a, picks: new Map(Object.entries(a.picks)), skipped: new Set(a.skipped) }));
+  state.print = { recs, albums, printed: new Set(Object.keys(s.printed)), draft: old?.draft, album: null };
+  const cur = albums.find(a => a.id === old?.album?.id);
+  if (cur) openAlbum(cur, old.final);
+}
+function openAlbum(a, final) {
+  Object.assign(state.print, { album: a, picks: a.picks, skipped: a.skipped, swipe: null, memo: null, draft: null, final });
+}
+function closeAlbum() {
+  Object.assign(state.print, { album: null, swipe: null, memo: null, final: false });
+  resetZoom();
+  go('print');
+}
+// Shots an album chooses from.
+function albumRecs(a) {
+  const P = state.print, from = new Set(a.folders);
+  return (state.recs || []).filter(r => {
+    const k = relPath(r.path);
+    return from.has(r.folder) && !(a.hide_printed && P.printed.has(k) && !a.picks.has(k));
+  });
+}
+// Picked shots that are still in the library, in shooting order.
+function printPicked() {
+  const P = state.print;
+  return (P.memo ||= state.recs.filter(r => P.picks.has(relPath(r.path))).sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0)));
+}
+
+// ----- albums and the new-album form
+
+function viewPrintHome(main) {
+  const P = state.print;
+  main.innerHTML = `<div class="row" style="margin-bottom:18px"><h1 style="margin:0">${t('print_albums')}</h1><span class="grow"></span>
+      <button class="btn primary" id="prNew">${t('print_new')}</button></div>
+    <div class="grid">${P.albums.map((a, i) => {
+      const got = state.recs.filter(r => a.picks.has(relPath(r.path))), done = got.filter(r => a.picks.get(relPath(r.path)).done).length;
+      const cover = got[0] || state.recs.find(r => a.folders.includes(r.folder));
+      return `<div class="prc album" data-i="${i}"><div class="cell">${cover ? `<img data-path="${esc(cover.path)}" alt="">` : ''}
+          <button class="prx" title="${t('print_del')}">✕</button></div>
+        <b>${esc(a.name)}</b><div class="mut small">${t('print_list', fmtN(got.length))}${done ? ` · ${t('print_copied')} ${fmtN(done)}` : ''}</div></div>`;
+    }).reverse().join('')}</div>`;
+  lazyThumbs(main, 640);
+  $('#prNew', main).onclick = () => { P.draft = newDraft(); go('print'); };
+  main.querySelectorAll('.album').forEach(el => {
+    const a = P.albums[+el.dataset.i];
+    el.onclick = () => { openAlbum(a, a.mode === 'filter' || [...a.picks.values()].some(p => p.done)); go('print'); };
+    $('.prx', el).onclick = e => {
+      e.stopPropagation();
+      P.albums = P.albums.filter(x => x !== a);
+      queuePrint('delete_print_album', { id: a.id });
+      render();
+      const tEl = toast(`${t('print_deleted')} <button class="btn" id="tUndo">${t('undo')}</button>`, 10000);
+      $('#tUndo', tEl).onclick = () => {
+        $('#toast').hidden = true;
+        savePrint(a).then(() => { state.print.recs = undefined; if (state.view === 'print') render(); });
+      };
+    };
+  });
+}
+
+const newDraft = () => ({ name: '', folders: new Set(), mode: 'manual', hidePrinted: true, fav: false, rating: 0, label: '', orient: '', sharp: false });
+const draftAlbum = D => ({ id: String(Date.now()), name: D.name.trim(), folders: [...D.folders], mode: D.mode, hide_printed: D.hidePrinted, picks: new Map(), skipped: new Set() });
+function draftShots(D) {
+  let recs = albumRecs(draftAlbum(D));
+  if (D.mode !== 'filter') return recs;
+  if (D.sharp) { const soft = new Set(findBlurry(recs).map(r => r.path)); recs = recs.filter(r => !soft.has(r.path)); }
+  return recs.filter(r => {
+    const m = metaOf(r.path);
+    return (!D.fav || isStar(r.path)) && (m.rating || 0) >= D.rating && (!D.label || (D.label === 'none' ? !m.label : m.label === D.label))
+      && (!D.orient || (D.orient === 'v') === !!r.vertical);
+  });
+}
+
+function viewPrintNew(main) {
+  const P = state.print, D = P.draft;
+  const count = new Map(), month = new Map();
+  state.recs.forEach(r => {
+    count.set(r.folder, (count.get(r.folder) || 0) + 1);
+    const m = monthOf(r);
+    if (m && (!month.get(r.folder) || m < month.get(r.folder))) month.set(r.folder, m);
+  });
+  const all = folders(), months = [...new Set(all.map(f => month.get(f) || ''))].sort().reverse();
+  const monthName = m => (m ? new Date(m + '-15T12:00:00Z').toLocaleDateString(LANG, { month: 'long', year: 'numeric' }) : '—');
+  const inMonth = m => all.filter(f => (month.get(f) || '') === m);
+  const allOn = fs => fs.every(f => D.folders.has(f));
+  const n = draftShots(D).length, filter = D.mode === 'filter';
+  const chk = (id, on, text) => `<label class="chk"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${text}</label>`;
+  const sel = (id, cur, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  main.innerHTML = `<div class="row" style="margin-bottom:18px">${P.albums.length ? `<button class="btn" id="prHome">← ${t('print_albums')}</button>` : ''}<h1 style="margin:0">${t('print_new')}</h1></div>
+    <div class="panel"><h3>${t('print_name')}</h3>
+      <input type="text" class="txt" id="prName" maxlength="80" value="${esc(D.name)}" placeholder="${t('print_name_ph')}">
+      <div class="warn-txt small" id="prDup" style="margin-top:6px" hidden>${t('print_dup')}</div></div>
+    <div class="panel"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">${t('print_from')}</h3><span class="mut">${shots(state.recs.filter(r => D.folders.has(r.folder)).length)}</span>
+        <span class="grow"></span><button class="link" id="prAllF">${allOn(all) ? t('sel_none') : t('sel_all')}</button></div>
+      ${months.map(m => `<div class="prmonth"><button class="link" data-m="${m}">${esc(monthName(m))}</button>
+        <div class="chips">${inMonth(m).map(f => `<div class="chip ${D.folders.has(f) ? 'on' : ''}" data-f="${esc(f)}">${esc(f)} <span class="mut">${fmtN(count.get(f))}</span></div>`).join('')}</div></div>`).join('')}</div>
+    <div class="panel"><h3>${t('print_how')}</h3>
+      <div class="prmodes">${['manual', 'filter'].map(m => `<div class="prmode ${D.mode === m ? 'on' : ''}" data-mode="${m}"><b>${t('print_' + m)}</b><div class="mut small">${t(`print_${m}_sub`)}</div></div>`).join('')}</div>
+      ${filter ? `<div class="row" style="margin-top:14px">
+        ${chk('fFav', D.fav, t('g_stars'))}
+        ${sel('fRate', D.rating, [[0, t('rating_any')], ...[1, 2, 3, 4, 5].map(i => [i, i === 5 ? '★ 5' : t('rating_min', i)])])}
+        ${sel('fLabel', D.label, [['', t('label_any')], ...Object.keys(LABELS).map(l => [l, t('label_' + l)]), ['none', t('label_none')]])}
+        ${sel('fOrient', D.orient, [['', t('orient_any')], ['h', t('orient_h')], ['v', t('orient_v')]])}
+        ${chk('fSharp', D.sharp, t('print_sharp'))}</div>` : ''}
+      ${P.printed.size ? `<div class="row" style="margin-top:14px">${chk('fPrinted', D.hidePrinted, t('print_hide'))}</div>` : ''}</div>
+    <div class="selbar"><span class="mut">${D.folders.size && !n ? t('print_none') : ''}</span><span class="grow"></span>
+      <button class="btn primary big" id="prStart">${filter ? t('print_take', shots(n)) : t('print_start')}</button></div>`;
+  const name = $('#prName', main);
+  const check = () => {
+    const key = s => s.trim().toLowerCase(), dup = P.albums.some(a => key(a.name) === key(D.name));
+    $('#prDup', main).hidden = !dup;
+    $('#prStart', main).disabled = !D.name.trim() || dup || !n;
+  };
+  check();
+  name.oninput = () => { D.name = name.value; check(); };
+  if (!D.name && !D.folders.size) name.focus();
+  $('#prHome', main)?.addEventListener('click', () => { P.draft = null; go('print'); });
+  const toggle = fs => { const on = allOn(fs); fs.forEach(f => (on ? D.folders.delete(f) : D.folders.add(f))); render(); };
+  $('#prAllF', main).onclick = () => toggle(all);
+  main.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => toggle(inMonth(b.dataset.m))));
+  main.querySelectorAll('[data-f]').forEach(b => (b.onclick = () => toggle([b.dataset.f])));
+  main.querySelectorAll('[data-mode]').forEach(b => (b.onclick = () => { D.mode = b.dataset.mode; render(); }));
+  const on = (id, k, get) => $('#' + id, main)?.addEventListener('change', e => { D[k] = get(e.target); render(); });
+  on('fFav', 'fav', e => e.checked);
+  on('fRate', 'rating', e => +e.value);
+  on('fLabel', 'label', e => e.value);
+  on('fOrient', 'orient', e => e.value);
+  on('fSharp', 'sharp', e => e.checked);
+  on('fPrinted', 'hidePrinted', e => e.checked);
+  $('#prStart', main).onclick = () => {
+    const a = draftAlbum(D);
+    if (filter) draftShots(D).forEach(r => a.picks.set(relPath(r.path), { format: PRINT_FORMATS[0], copies: 1, done: false }));
+    P.albums.push(a);
+    savePrint(a);
+    openAlbum(a, filter);
+    go('print');
+  };
+}
+
+// ----- choosing by hand
+
+// One step of the pass is a single shot or a whole burst; steps with nothing left to decide are left out.
+function printPass() {
+  const P = state.print, recs = albumRecs(P.album);
+  const bursts = findBursts(recs), inBurst = new Set(bursts.flatMap(g => g.items));
+  const seen = r => { const k = relPath(r.path); return P.picks.has(k) || P.skipped.has(k); };
+  const items = [...bursts.map(g => g.items), ...recs.filter(r => !inBurst.has(r)).map(r => [r])]
+    .filter(g => !g.every(seen))
+    .sort((a, b) => (a[0].ts ?? 0) - (b[0].ts ?? 0) || a[0].name.localeCompare(b[0].name))
+    .map(g => ({ ...g[0], shots: g }));
+  P.swipe = {
+    items, i: 0, dec: new Map(), before: new Map(),
+    // Marked in a burst: nothing at first, except shots picked earlier.
+    sel: new Map(items.map(u => [u.path, new Set(u.shots.map(r => r.path).filter(p => P.picks.has(relPath(p))))])),
+    outLabel: t('stamp_skip'), outHint: t('h_skip'), keepLabel: t('stamp_print'), keepHint: t('h_print'),
+    allow: d => {
+      const u = P.swipe.items[P.swipe.i];
+      if (d === 'out' || u.shots.length === 1 || P.swipe.sel.get(u.path).size) return true;
+      printPickOne();
+      return false;
+    },
+    onDecide: (u, d) => {
+      const chosen = d === 'out' ? new Set() : u.shots.length === 1 ? new Set([u.path]) : P.swipe.sel.get(u.path);
+      P.swipe.before.set(u.path, u.shots.map(r => { const k = relPath(r.path); return [k, P.picks.get(k), P.skipped.has(k)]; }));
+      u.shots.forEach(r => {
+        const k = relPath(r.path);
+        if (chosen.has(r.path)) { P.skipped.delete(k); if (!P.picks.has(k)) P.picks.set(k, { format: PRINT_FORMATS[0], copies: 1, done: false }); }
+        else if (!P.picks.get(k)?.done) { P.picks.delete(k); P.skipped.add(k); }
+      });
+      P.memo = null;
+      savePrint();
+    },
+    onBack: u => {
+      (P.swipe.before.get(u.path) || []).forEach(([k, pick, skipped]) => {
+        pick ? P.picks.set(k, pick) : P.picks.delete(k);
+        skipped ? P.skipped.add(k) : P.skipped.delete(k);
+      });
+      P.memo = null;
+      savePrint();
+    },
+  };
+}
+// → on a burst with nothing marked: say so and stay.
+function printPickOne() {
+  const card = $('#tcard'), warn = $('#prWarn');
+  if (warn) warn.hidden = false;
+  if (!card) return;
+  card.style.transition = 'transform .18s';
+  card.style.transform = '';
+  card.classList.remove('go-out', 'go-keep', 'shake');
+  void card.offsetWidth;
+  card.classList.add('shake');
+}
+
+function viewPrint(main) {
+  const title = t('nav_print'), sub = t('print_sub');
+  if (!state.recs) return needAnalysis(main, title, sub);
+  // Moves, undo and re-analysis change the records, and the backend re-keys print.json with them: read it again.
+  if (state.print?.recs !== state.recs) {
+    main.innerHTML = `<h1>${title}</h1><div class="empty"><span class="spin"></span></div>`;
+    loadPrint().then(() => { if (state.view === 'print') render(); }).catch(showError);
+    return;
+  }
+  const P = state.print;
+  if (!P.album) {
+    if (P.albums.length && !P.draft) return viewPrintHome(main);
+    P.draft ||= newDraft();
+    return viewPrintNew(main);
+  }
+  if (P.final) return viewPrintFinal(main);
+  if (!P.swipe) printPass();
+  const S = P.swipe, u = S.items[S.i], picked = printPicked().length;
+  const again = albumRecs(P.album).filter(r => P.skipped.has(relPath(r.path))).length;
+  const head = `<div class="rv-head"><button class="btn" id="prHome">← ${t('print_albums')}</button><b>${esc(P.album.name)}</b>
+      ${u ? `<span class="mut">${t('of', S.i + 1, S.items.length)}</span>` : ''}
+      ${u?.shots.length > 1 ? `<span class="mut">${t('print_series', shots(u.shots.length))}</span>
+        <span class="warn-txt" id="prWarn" hidden>${t('print_pick_one')}</span>` : ''}
+      <span class="grow"></span>
+      ${picked ? `<button class="btn ${u ? '' : 'primary'}" id="toFinal">${icon('print', 15)} ${t('print_list', fmtN(picked))}</button>` : ''}</div>
+      ${S.items.length ? progressBar(S.i, S.items.length) : ''}`;
+  const bind = () => {
+    $('#prHome', main).onclick = closeAlbum;
+    $('#toFinal', main)?.addEventListener('click', () => { P.final = true; go('print'); });
+  };
+  if (!u) {
+    main.innerHTML = `${head}<div class="empty"><div class="big">${icon('check', 54)}</div><h2>${t('all_seen')}</h2>
+      <p>${picked ? t('print_end', shots(picked)) : t('print_empty')}</p>
+      <div class="row" style="justify-content:center;margin-top:16px">
+        ${S.i ? `<button class="btn" id="back1">${t('back_last')}</button>` : ''}
+        ${again ? `<button class="btn" id="again">${t('print_again', shots(again))}</button>` : ''}</div></div>`;
+    bind();
+    $('#back1', main)?.addEventListener('click', () => swipeBack(S));
+    $('#again', main)?.addEventListener('click', () => {
+      albumRecs(P.album).forEach(r => P.skipped.delete(relPath(r.path)));
+      savePrint();
+      P.swipe = null;
+      render();
+    });
+    return;
+  }
+  main.classList.add('fill');
+  if (u.shots.length === 1) {
+    main.innerHTML = head + swipeStage(S);
+    bind();
+    swipeBind(main, S);
+  } else {
+    main.innerHTML = head + seriesStage(S);
+    bind();
+    seriesBind(main, S);
+  }
+  S.items.slice(S.i + 1, S.i + 3).forEach(x => x.shots.forEach(r => thumb(r.path, 1400)));
+}
+
+function seriesStage(S) {
+  const u = S.items[S.i], sel = S.sel.get(u.path);
+  hoverPath = u.path;
+  return `<div class="tinder">
+      <div class="tcard series" id="tcard">
+        <span class="stamp s-out">${S.outLabel}</span><span class="stamp s-keep">${S.keepLabel}</span>
+        ${u.shots.map((r, j) => `<div class="shot zoom ${sel.has(r.path) ? 'keep' : ''}" data-j="${j}">
+          <img class="zimg" data-path="${esc(r.path)}" alt="">
+          <span class="tag">${j + 1}<span class="on"> ${t('print_tag')}</span></span><span class="zbadge"></span>
+          <span class="fname">${esc(r.name)}</span></div>`).join('')}
+      </div>
+    </div>
+    <div class="tbtns">
+      <button class="round bad" id="no" title="${t('h_skip_all')} (←)">✕</button>
+      <button class="round" id="undo1" title="${t('t_back')}" ${S.i ? '' : 'disabled'}>↶</button>
+      <button class="round ok" id="yes" title="${t('h_print_sel')} (→)">✓</button>
+    </div>
+    <div class="rv-foot" style="justify-content:center"><span><kbd>${t('h_click')}</kbd> ${t('h_or')} <kbd>1</kbd>–<kbd>9</kbd> ${t('h_mark')}</span>
+      <span><kbd>←</kbd> ${t('h_skip_all')}</span><span><kbd>→</kbd> ${t('h_print_sel')}</span>
+      <span><kbd>⌫</kbd> ${t('h_prev')}</span><span><kbd>${t('h_wheel')}</kbd> ${t('h_zoom_sync')}</span><span><kbd>Z</kbd> ${t('h_hold')}</span></div>`;
+}
+// Columns that show the shots of a burst as large as the stage allows.
+function fitSeries() {
+  const card = $('.tcard.series');
+  if (!card) return;
+  const u = state.print.swipe.items[state.print.swipe.i], n = u.shots.length;
+  const ar = u.vertical ? 2 / 3 : 3 / 2, w = card.clientWidth, h = card.clientHeight;
+  let best = 1, size = 0;
+  for (let c = 1; c <= n; c++) {
+    const s = Math.min(w / c / ar, h / Math.ceil(n / c));
+    if (s > size) { size = s; best = c; }
+  }
+  card.style.gridTemplateColumns = `repeat(${best}, minmax(0, 1fr))`;
+}
+addEventListener('resize', fitSeries);
+function seriesBind(main, S) {
+  const card = $('#tcard', main), u = S.items[S.i];
+  fitSeries();
+  fillThumbs(main, 1400);
+  $('#no', main).onclick = () => swipeDecide(S, 'out');
+  $('#yes', main).onclick = () => swipeDecide(S, 'keep');
+  $('#undo1', main).onclick = () => swipeBack(S);
+  dragCard(card, S, e => {
+    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.shot');
+    if (el) toggleSeries(+el.dataset.j);
+  });
+  swipeZoom = { card, apply: bindZoom([...card.querySelectorAll('.zoom')]) };
+  card.querySelectorAll('.shot').forEach(el => (el.onmouseenter = () => (hoverPath = u.shots[+el.dataset.j].path)));
+}
+function toggleSeries(j) {
+  const S = state.print.swipe, u = S.items[S.i], r = u?.shots[j], el = $(`.tcard.series .shot[data-j="${j}"]`);
+  if (!r || !el || flying) return;
+  const sel = S.sel.get(u.path);
+  sel.has(r.path) ? sel.delete(r.path) : sel.add(r.path);
+  el.classList.toggle('keep', sel.has(r.path));
+  $('#prWarn').hidden = true;
+}
+
+function viewPrintFinal(main) {
+  const P = state.print, items = printPicked(), todo = items.filter(r => !P.picks.get(relPath(r.path)).done);
+  const pick = r => P.picks.get(relPath(r.path));
+  const summary = () => PRINT_FORMATS.map(f => [f, items.reduce((n, r) => n + (pick(r).format === f ? pick(r).copies : 0), 0)])
+    .filter(([, n]) => n).map(([f, n]) => `${fmtLabel(f)}: ${fmtN(n)}`).join(' · ');
+  const opts = cur => PRINT_FORMATS.map(f => `<option value="${f}" ${f === cur ? 'selected' : ''}>${fmtLabel(f)}</option>`).join('');
+  const top = `<div class="row" style="margin-bottom:6px"><button class="btn" id="prHome">← ${t('print_albums')}</button><h1 style="margin:0">${esc(P.album.name)}</h1>
+    <span class="grow"></span><button class="btn" id="prBack">${t('print_more')}</button></div>`;
+  const back = () => {
+    $('#prHome', main).onclick = closeAlbum;
+    $('#prBack', main).onclick = () => { P.final = false; P.swipe = null; go('print'); };
+  };
+  if (!items.length) {
+    main.innerHTML = `${top}<div class="empty"><div class="big">${icon('print', 54)}</div><h2>${t('print_empty')}</h2></div>`;
+    return back();
+  }
+  const first = todo[0] && pick(todo[0]).format, same = todo.every(r => pick(r).format === first);
+  main.innerHTML = `${top}<p class="sub">${t('print_final_sub')}</p>
+    <div class="row" style="margin-bottom:16px">${todo.length ? `<label class="mut" for="prAll">${t('print_all')}</label>
+      <select id="prAll">${same ? '' : '<option selected disabled>—</option>'}${opts(same ? first : null)}</select>` : ''}
+      <span class="mut" id="prSum">${summary()}</span><span class="grow"></span>
+      <button class="btn primary" id="prGo" ${state.busy || !todo.length ? 'disabled' : ''}>${t('print_do', shots(todo.length))}</button></div>
+    <div class="grid prgrid">${items.map((r, i) => { const d = pick(r).done, off = d ? 'disabled' : ''; return `<div class="prc" data-i="${i}">
+      <div class="cell"><img data-path="${esc(r.path)}" alt=""><span class="fname">${esc(r.folder)} · ${esc(r.name)}</span>
+        ${d ? `<span class="tag">${t('print_copied')}</span>` : `<button class="prx" title="${t('print_remove')}">✕</button>`}</div>
+      <div class="prctl"><select ${off} title="${t('print_size')}">${opts(pick(r).format)}</select>
+        <span class="step" title="${t('print_copies')}"><button ${off} data-d="-1">−</button><b>${pick(r).copies}</b><button ${off} data-d="1">+</button></span></div></div>`; }).join('')}</div>`;
+  back();
+  lazyThumbs(main, 640);
+  const changed = () => { savePrint(); $('#prSum', main).textContent = summary(); };
+  $('#prAll', main)?.addEventListener('change', e => { todo.forEach(r => (pick(r).format = e.target.value)); savePrint(); render(); });
+  $('#prGo', main).onclick = () => exportPrint(todo);
+  main.querySelectorAll('.prc').forEach(el => {
+    const r = items[+el.dataset.i], k = relPath(r.path);
+    $('.cell', el).onmouseenter = () => (hoverPath = r.path);
+    $('.prctl select', el).onchange = e => { pick(r).format = e.target.value; changed(); };
+    el.querySelectorAll('.step button').forEach(b => (b.onclick = () => {
+      pick(r).copies = clamp(pick(r).copies + +b.dataset.d, 1, 99);
+      $('.step b', el).textContent = pick(r).copies;
+      changed();
+    }));
+    if (pick(r).done) return;
+    $('.prx', el).onclick = () => {
+      const was = pick(r), album = P.album;
+      const put = on => {
+        if (on) { P.picks.set(k, was); P.skipped.delete(k); } else { P.picks.delete(k); P.skipped.add(k); }
+        P.memo = null;
+        P.swipe = null;
+        savePrint();
+        render();
+      };
+      put(false);
+      const tEl = toast(`${esc(r.name)}: ${t('print_removed')} <button class="btn" id="tUndo">${t('undo')}</button>`, 8000);
+      $('#tUndo', tEl).onclick = () => { $('#toast').hidden = true; if (state.print === P && P.album === album) put(true); };
+    };
+  });
+}
+
+function exportPrint(recs) {
+  const P = state.print;
+  const items = recs.map(r => ({ path: r.path, date: r.ts == null ? null : new Date(r.ts * 1000).toISOString().slice(0, 10), ...P.picks.get(relPath(r.path)) }));
+  return task('print', t('task_print'), async () => {
+    await printSaving;
+    const rep = await invoke('export_print', { library: state.lib, id: P.album.id, items });
+    await loadPrint();
+    if (rep.failed.length) showError(`${t('print_failed', files(rep.failed.length))}: ${rep.failed[0]}`);
+    else {
+      const el = toast(`${t('print_done', shots(rep.copied), gb(rep.bytes))} <button class="btn" id="tReveal">${t('show')}</button>`, 20000);
+      $('#tReveal', el).onclick = () => opener.revealItemInDir(rep.dir);
+    }
+  });
 }
 
 // ---------- moves ----------
@@ -1967,6 +2378,7 @@ function setLib(lib) {
     state.blurry.stale = true;
     state.review.items = null;
     state.videos = null;
+    state.print = null;
     state.gallery.open = null;
     state.gallery.sel.clear();
   }
@@ -1977,7 +2389,7 @@ function setLib(lib) {
 
 // ---------- nav ----------
 
-const NAV = ['gallery', 'map', 'import', 'mindful', 'dupes', 'blurry', 'review', 'stats', 'verify'];
+const NAV = ['gallery', 'map', 'import', 'mindful', 'dupes', 'blurry', 'print', 'review', 'stats', 'verify'];
 function buildNav() {
   const item = v => `<button data-view="${v}">${icon(v)}<span class="lbl">${t('nav_' + v)}</span><span class="badge" id="b-${v}"></span></button>`;
   $('#nav').innerHTML = `<div class="brand" data-tauri-drag-region>${logoMark(20)}<span>Keepframe</span></div>
@@ -2011,7 +2423,7 @@ function updateNav() {
 // ---------- routing & keys ----------
 
 const views = { welcome: viewWelcome, gallery: viewGallery, map: viewMap, import: viewImport, verify: viewVerify, dupes: viewDupes, blurry: viewBlurry,
-  review: viewReview, rswipe: viewRSwipe, mindful: viewMindful, stats: viewStats, settings: viewSettings };
+  review: viewReview, rswipe: viewRSwipe, mindful: viewMindful, print: viewPrint, stats: viewStats, settings: viewSettings };
 function render() {
   const main = $('#main');
   main.classList.remove('fill');
@@ -2059,8 +2471,9 @@ addEventListener('keydown', e => {
     else if (k === '0') { resetZoom(); viewerZoom?.apply(); }
     return;
   }
-  const swipe = { blurry: state.blurry, mindful: state.mindful, rswipe: state.rswipe }[state.view];
-  if (k === 'z' && hoverPath && !e.repeat && ['dupes', 'blurry', 'review', 'mindful', 'rswipe'].includes(state.view)) {
+  const swipe = { blurry: state.blurry, mindful: state.mindful, rswipe: state.rswipe,
+    print: state.print?.final ? null : state.print?.swipe }[state.view];
+  if (k === 'z' && hoverPath && !e.repeat && ['dupes', 'blurry', 'print', 'review', 'mindful', 'rswipe'].includes(state.view)) {
     const z = $('#zoom');
     z.querySelector('img').src = '';
     thumb(hoverPath, 2400).then(src => (z.querySelector('img').src = src));
@@ -2077,6 +2490,7 @@ addEventListener('keydown', e => {
     else if (k === 'backspace' || k === 'arrowup') { e.preventDefault(); swipeBack(swipe); }
     else if (k === ' ') { e.preventDefault(); if (swipeZoom?.card.isConnected) zoom1to1(swipeZoom.card, swipeZoom.apply); }
     else if (k === 'i') toggleExif();
+    else if (swipe.items[swipe.i].shots?.length > 1) { if (/^[1-9]$/.test(k)) toggleSeries(+k - 1); }
     else if (/^[0-9]$/.test(k)) rateKey(k, [swipe.items[swipe.i].path]);
   } else if (swipe?.items?.length && k === 'backspace') {
     e.preventDefault();

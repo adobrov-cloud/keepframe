@@ -17,6 +17,12 @@ window.__TAURI__={core:{invoke:async(c,a)=>{console.log('invoke',c,a);await new 
  case 'analyze':for(let i=1;i<=10;i++){listeners.forEach(f=>f({payload:{task:'analyze',done:i*160,total:1600,label:'@analyze'}}));await new Promise(r=>setTimeout(r,80))}return RECS;
  case 'thumb':return thumbOf(a.path);
  case 'verify_card':return {card_files:2036,card_bytes:47.2e9,matched:2036,missing:[],only_in_review:767,checksum_file:'/lib/.photo-sorter/checksums/card.sha256',backup:BACKUP?{path:BACKUP,unavailable:false,matched:2036,missing:[]}:null};
+ case 'get_print':return JSON.parse(localStorage.getItem('mockPrint')||'{"albums":[],"printed":{}}');
+ case 'save_print_album':case 'delete_print_album':case 'export_print':{const o=JSON.parse(localStorage.getItem('mockPrint')||'{"albums":[],"printed":{}}');let r=null;
+  if(c==='save_print_album'){const k=o.albums.findIndex(x=>x.id===a.album.id);k<0?o.albums.push(a.album):(o.albums[k]=a.album)}
+  if(c==='delete_print_album')o.albums=o.albums.filter(x=>x.id!==a.id);
+  if(c==='export_print'){const al=o.albums.find(x=>x.id===a.id);a.items.forEach(i=>{const k=relPath(i.path);al.picks[k].done=true;o.printed[k]='2026-12-26'});r={dir:'/lib/_print/'+al.name,copied:a.items.length,bytes:1.2e7*a.items.length,failed:[]}}
+  localStorage.setItem('mockPrint',JSON.stringify(o));return r}
  case 'undo_count':return 2;case 'review_dir':return '/lib/'+a.folder;case 'move_to_review':return a.paths.length*2;
  case 'list_review':return REVIEW;case 'share_files':case 'copy_files':case 'reveal_files':window.__shared=[c,a];return null;case 'exact_copies':return [{size:1.5e7,paths:[RECS[3].path,'/lib/Copy of 10 Oct/'+RECS[3].name]},{size:3.7e7,paths:[RECS[8].path.replace('.JPG','.RAF'),'/lib/old import/'+RECS[8].name.replace('.JPG','.RAF'),'/lib/old import 2/'+RECS[8].name.replace('.JPG','.RAF')]}];case 'list_videos':return [{path:'/lib/25 Oct/DSCF1799.MOV',folder:'25 Oct',name:'DSCF1799.MOV',size:2e8,mtime:1793260000}];case 'get_stars':return [...STARS];case 'set_stars':{for(const p of a.paths){const r=p.replace('/Users/me/Pictures/Photos/','');a.on?STARS.add(r):STARS.delete(r)}return [...STARS]}case 'restore_from_review':return a.paths.length*2;
  case 'run_import':return {copied:561,skipped:0,bytes:13.2e9,failed:[],backup:BACKUP,backup_copied:561,backup_failed:[],backup_unavailable:false,folders:['24 Oct','25 Oct'],photos:Array.from({length:12},(_, i)=>'/lib/25 Oct/DSCF'+(1800+i)+'.JPG')};}},

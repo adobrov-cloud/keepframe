@@ -2,6 +2,7 @@ mod analyze;
 mod import;
 mod meta;
 mod preview;
+mod print;
 mod review;
 mod share;
 mod util;
@@ -256,6 +257,27 @@ fn set_stars(library: String, paths: Vec<String>, on: bool) -> Result<Vec<String
 }
 
 #[tauri::command]
+fn get_print(library: String) -> print::Store {
+    print::load(Path::new(&library))
+}
+
+#[tauri::command]
+fn save_print_album(library: String, album: print::Album) -> Result<(), String> {
+    print::save_album(Path::new(&library), album)
+}
+
+#[tauri::command]
+fn delete_print_album(library: String, id: String) -> Result<(), String> {
+    print::delete_album(Path::new(&library), &id)
+}
+
+#[tauri::command]
+async fn export_print(app: AppHandle, library: String, id: String, items: Vec<print::Item>) -> Result<print::Report, String> {
+    let cache = app.path().app_cache_dir().map_err(err)?;
+    blocking(move || print::export(&app, &cache, &library, &id, items)).await
+}
+
+#[tauri::command]
 fn undo_count(library: String) -> usize {
     review::undo_count(&library)
 }
@@ -299,6 +321,10 @@ pub fn run() {
             set_meta,
             shift_time,
             exact_copies,
+            get_print,
+            save_print_album,
+            delete_print_album,
+            export_print,
             share::share_files,
             share::copy_files,
             share::reveal_files

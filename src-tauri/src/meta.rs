@@ -63,6 +63,7 @@ pub fn rel(lib: &Path, p: &Path) -> String {
 /// A file moved inside the library: its rating, label, time shift and favourite follow it.
 pub fn rekey(lib: &Path, from: &Path, to: &Path) {
     let (a, b) = (rel(lib, from), rel(lib, to));
+    crate::print::rekey(lib, &a, &b);
     let mut m = load(lib);
     if let Some(v) = m.remove(&a) {
         m.insert(b.clone(), v);

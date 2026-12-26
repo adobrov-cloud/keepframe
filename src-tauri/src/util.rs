@@ -20,6 +20,8 @@ const SKIP_NAMES: &[&str] = &["mediapro.xml", "cueup.xml", "status.xml", "index.
 /// Review folders are named "<prefix> (<kind>)"; both UI languages are recognised.
 pub const REVIEW_PREFIXES: &[&str] = &["_на проверку", "_review"];
 pub const STATE_DIR: &str = ".photo-sorter";
+/// Copies made for the photo lab, at the top of the library. They are duplicates by design, so no walk sees them.
+pub const PRINT_DIR: &str = "_print";
 
 pub fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
@@ -50,7 +52,7 @@ pub fn is_heif(p: &Path) -> bool {
     matches!(ext(p).as_str(), "hif" | "heic" | "heif")
 }
 
-/// All files under `root`, skipping hidden entries and (optionally) review folders.
+/// All files under `root`, skipping hidden entries, copies made for printing and (optionally) review folders.
 pub fn walk_files(root: &Path, include_review: bool) -> Vec<PathBuf> {
     walkdir::WalkDir::new(root)
         .into_iter()
@@ -59,7 +61,7 @@ pub fn walk_files(root: &Path, include_review: bool) -> Vec<PathBuf> {
                 return true;
             }
             let n = e.file_name().to_string_lossy();
-            if n.starts_with('.') {
+            if n.starts_with('.') || (e.depth() == 1 && n == PRINT_DIR && e.file_type().is_dir()) {
                 return false;
             }
             include_review || !(e.file_type().is_dir() && is_review_name(&n))
