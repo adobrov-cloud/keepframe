@@ -17,6 +17,8 @@ const SKIP_DIRS: &[&str] = &["system volume information", "$recycle.bin", "lost.
 const SKIP_EXT: &[&str] = &["ctg", "bdm", "mpl", "cpi", "clpi", "bnp", "inp", "int", "mrk", "dat", "bin", "idx", "db", "tmp", "ind", "thm", "lrv", "lrf"];
 const SKIP_NAMES: &[&str] = &["mediapro.xml", "cueup.xml", "status.xml", "index.dat"];
 
+/// In the second copy: earlier versions of files that changed in the library.
+pub const REPLACED_DIR: &str = "_replaced";
 /// Review folders are named "<prefix> (<kind>)"; both UI languages are recognised.
 pub const REVIEW_PREFIXES: &[&str] = &["_на проверку", "_review"];
 pub const STATE_DIR: &str = ".photo-sorter";
@@ -61,7 +63,7 @@ pub fn walk_files(root: &Path, include_review: bool) -> Vec<PathBuf> {
                 return true;
             }
             let n = e.file_name().to_string_lossy();
-            if n.starts_with('.') || (e.depth() == 1 && n == PRINT_DIR && e.file_type().is_dir()) {
+            if n.starts_with('.') || (e.depth() == 1 && (n == PRINT_DIR || n == REPLACED_DIR) && e.file_type().is_dir()) {
                 return false;
             }
             include_review || !(e.file_type().is_dir() && is_review_name(&n))

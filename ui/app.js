@@ -247,6 +247,8 @@ async function task(name, text, fn) {
 
 const Z = { s: 1, u: 0.5, v: 0.5 };
 function resetZoom() { Z.s = 1; zoomReq = 0; }
+// To the next shot with the same zoom on the same spot; Esc goes back to the whole picture.
+function keepZoom() { zoomReq = 0; }
 
 function bindZoom(boxes) {
   const imgOf = b => b.querySelector('img.zimg');
@@ -606,6 +608,16 @@ async function analyzeLib() {
   state.recs = recs;
 }
 
+// ---------- second copy of ratings, albums and culling ----------
+
+let stateTimer;
+function backupState(ms = 20000) {
+  if (!state.backup) return;
+  clearTimeout(stateTimer);
+  // The drive may be unplugged; the next change or start tries again.
+  stateTimer = setTimeout(() => invoke('backup_state', { library: state.lib }).catch(() => {}), ms);
+}
+
 // ---------- culling decisions ----------
 // Kept in the library's cull.json after every step, so quitting, changing folder or language loses nothing.
 
@@ -614,6 +626,7 @@ function saveCull() {
   const C = state.cull, M = state.mindful;
   const args = { library: state.lib, cull: { dupes: Object.fromEntries(C.dupes), blurry: Object.fromEntries(C.blurry), kept: [...C.kept],
     mindful: M ? M.items.map(r => [relPath(r.path), M.dec.get(r.path) || '']) : [] } };
+  backupState();
   return (cullSaving = cullSaving.then(() => invoke('save_cull', args)).catch(showError));
 }
 async function loadCull() {
@@ -849,7 +862,7 @@ function viewDupes(main) {
   D.groups[D.i + 1]?.items.forEach(r => thumb(r.path, 1400));
   lazyThumbs(strip, 200, strip);
   strip.querySelector('.cur')?.scrollIntoView({ inline: 'center', block: 'nearest' });
-  strip.querySelectorAll('.sitem').forEach(el => (el.onclick = () => { D.i = +el.dataset.i; resetZoom(); render(); }));
+  strip.querySelectorAll('.sitem').forEach(el => (el.onclick = () => { D.i = +el.dataset.i; keepZoom(); render(); }));
   dupesApply = bindZoom([...stage.querySelectorAll('.zoom')]);
   bindDupesMode(main);
   $('#scope', main).onchange = e => { state.scope.dupes = e.target.value; render(); };
@@ -866,7 +879,7 @@ function stepDupes(d) {
   const i = clamp(D.i + d, 0, D.groups.length - 1);
   if (i === D.i) return;
   D.i = i;
-  resetZoom();
+  keepZoom();
   render();
 }
 function toggleDupe(j) {
@@ -983,7 +996,7 @@ function swipeStage(S, info) {
     </div>
     <div class="rv-foot" style="justify-content:center"><span><kbd>←</kbd> ${S.outHint}</span><span><kbd>→</kbd> ${S.keepHint || t('h_keep')}</span>
       <span><kbd>⌫</kbd> ${t('h_prev')}</span><span><kbd>${t('h_wheel')}</kbd> ${t('h_zoom')}</span>
-      <span><kbd>${t('h_click')}</kbd> / <kbd>${t('h_space')}</kbd> ${t('h_1to1')}</span><span><kbd>1</kbd>–<kbd>5</kbd> ${t('h_rate')}</span>
+      <span><kbd>${t('h_click')}</kbd> / <kbd>${t('h_space')}</kbd> ${t('h_1to1')}</span>${S.noRate ? '' : `<span><kbd>1</kbd>–<kbd>5</kbd> ${t('h_rate')}</span>`}
       <span><kbd>I</kbd> ${t('h_info')}</span><span>${t('h_drag')}</span></div>`;
 }
 function swipeBind(main, S) {
@@ -1048,7 +1061,7 @@ function land() {
   flying = null;
   clearTimeout(f.timer);
   f.S.i++;
-  resetZoom();
+  keepZoom();
   render();
 }
 function swipeDecide(S, d) {
@@ -1070,7 +1083,7 @@ function swipeBack(S) {
   S.i--;
   S.dec.delete(S.items[S.i].path);
   S.onBack?.(S.items[S.i]);
-  resetZoom();
+  keepZoom();
   render();
 }
 function dragCard(card, S, onClick) {
@@ -1135,23 +1148,50 @@ function startMindful(photos) {
   go('mindful');
 }
 
+// Any folder, not only what was just imported. One pass at a time, so two never mix.
+function cullFolder(f) {
+  if (state.mindful?.items.length) return confirmBox(t('cull_busy_q'), t('cull_busy_sub'), t('cull_continue'), () => go('mindful'));
+  startMindful(state.recs.filter(r => r.folder === f).sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0)).map(r => r.path));
+}
+function stopMindful() {
+  confirmBox(t('cull_stop_q'), t('cull_stop_sub'), t('cull_stop'), () => { state.mindful = null; saveCull(); go('mindful'); });
+}
+// Photo folders by month of their first shot, newest first.
+function folderMonths() {
+  const count = new Map(), month = new Map();
+  state.recs.forEach(r => {
+    count.set(r.folder, (count.get(r.folder) || 0) + 1);
+    const m = monthOf(r);
+    if (m && (!month.get(r.folder) || m < month.get(r.folder))) month.set(r.folder, m);
+  });
+  const all = folders();
+  return [...new Set(all.map(f => month.get(f) || ''))].sort().reverse().map(m => ({
+    m, name: m ? new Date(m + '-15T12:00:00Z').toLocaleDateString(LANG, { month: 'long', year: 'numeric' }) : '—',
+    folders: all.filter(f => (month.get(f) || '') === m).map(f => [f, count.get(f)]),
+  }));
+}
+
 function viewMindful(main) {
   const M = state.mindful;
   if (M && !M.items.length && state.busy) {
-    main.innerHTML = `<h1>${t('mindful_title')}</h1><div class="empty"><span class="spin"></span><h2>${t('moving_rej')}</h2></div>`;
+    main.innerHTML = `<h1>${t('nav_mindful')}</h1><div class="empty"><span class="spin"></span><h2>${t('moving_rej')}</h2></div>`;
     return;
   }
   if (!M?.items.length) {
-    main.innerHTML = `<h1>${t('mindful_title')}</h1><div class="empty"><div class="big">${icon('mindful', 54)}</div><h2>${t('nothing_pick')}</h2>
-      <p>${t('nothing_pick_sub')}</p></div>`;
+    if (!state.recs) return needAnalysis(main, t('nav_mindful'), t('cull_sub'));
+    main.innerHTML = `<h1>${t('nav_mindful')}</h1><p class="sub">${t('cull_sub')}</p>
+      <div class="panel">${folderMonths().map(m => `<div class="prmonth"><b>${esc(m.name)}</b>
+        <div class="chips">${m.folders.map(([f, n]) => `<div class="chip" data-f="${esc(f)}">${esc(f)} <span class="mut">${fmtN(n)}</span></div>`).join('')}</div></div>`).join('')}</div>`;
+    main.querySelectorAll('[data-f]').forEach(b => (b.onclick = () => cullFolder(b.dataset.f)));
     return;
   }
   main.classList.add('fill');
   const out = swipeOut(M).length, kept = M.dec.size - out;
-  const head = `<div class="rv-head"><b>${t('mindful_title')}</b>
+  const head = `<div class="rv-head"><b>${t('nav_mindful')}</b>
       ${M.i < M.items.length ? `<span class="mut">${t('shot_n', M.i + 1, M.items.length)}</span>` : ''}
       ${tally(out, kept)}
       <span class="grow"></span>
+      <button class="btn" id="stop" ${state.busy ? 'disabled' : ''}>${t('cull_stop')}</button>
       ${M.i < M.items.length && out ? `<button class="btn" id="apply">${t('apply_now', out)}</button>` : ''}</div>
       ${progressBar(M.i, M.items.length)}`;
   if (M.i >= M.items.length) {
@@ -1161,11 +1201,13 @@ function viewMindful(main) {
         <button class="btn" id="back1">${t('back_last')}</button>
         <button class="btn primary" id="done" ${state.busy ? 'disabled' : ''}>${out ? t('move_rej_n', shots(out)) : t('done')}</button>
       </div></div>`;
+    $('#stop', main).onclick = stopMindful;
     $('#back1', main).onclick = () => swipeBack(M);
     $('#done', main).onclick = applyMindful;
     return;
   }
   main.innerHTML = head + swipeStage(M);
+  $('#stop', main).onclick = stopMindful;
   $('#apply', main)?.addEventListener('click', applyMindful);
   swipeBind(main, M);
 }
@@ -1181,7 +1223,7 @@ async function applyMindful() {
   };
   if (!out.length) settle();
   else if (!(await applyMoves('rejects', out, settle))) return;
-  if (left.length) render(); else go('import');
+  if (left.length) render(); else go(state.report ? 'import' : 'mindful');
 }
 
 function applyBlurry() {
@@ -1211,6 +1253,7 @@ const monthOf = r => (r.ts == null ? '' : new Date(r.ts * 1000).toISOString().sl
 let printSaving = Promise.resolve();
 function queuePrint(cmd, args) {
   args = { library: state.lib, ...args };
+  backupState();
   return (printSaving = printSaving.then(() => invoke(cmd, args)).catch(showError));
 }
 const savePrint = (a = state.print.album) =>
@@ -1294,15 +1337,8 @@ function draftShots(D) {
 
 function viewPrintNew(main) {
   const P = state.print, D = P.draft;
-  const count = new Map(), month = new Map();
-  state.recs.forEach(r => {
-    count.set(r.folder, (count.get(r.folder) || 0) + 1);
-    const m = monthOf(r);
-    if (m && (!month.get(r.folder) || m < month.get(r.folder))) month.set(r.folder, m);
-  });
-  const all = folders(), months = [...new Set(all.map(f => month.get(f) || ''))].sort().reverse();
-  const monthName = m => (m ? new Date(m + '-15T12:00:00Z').toLocaleDateString(LANG, { month: 'long', year: 'numeric' }) : '—');
-  const inMonth = m => all.filter(f => (month.get(f) || '') === m);
+  const all = folders(), months = folderMonths();
+  const inMonth = m => months.find(x => x.m === m).folders.map(([f]) => f);
   const allOn = fs => fs.every(f => D.folders.has(f));
   const n = draftShots(D).length, filter = D.mode === 'filter';
   const chk = (id, on, text) => `<label class="chk"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${text}</label>`;
@@ -1313,8 +1349,8 @@ function viewPrintNew(main) {
       <div class="warn-txt small" id="prDup" style="margin-top:6px" hidden>${t('print_dup')}</div></div>
     <div class="panel"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">${t('print_from')}</h3><span class="mut">${shots(state.recs.filter(r => D.folders.has(r.folder)).length)}</span>
         <span class="grow"></span><button class="link" id="prAllF">${allOn(all) ? t('sel_none') : t('sel_all')}</button></div>
-      ${months.map(m => `<div class="prmonth"><button class="link" data-m="${m}">${esc(monthName(m))}</button>
-        <div class="chips">${inMonth(m).map(f => `<div class="chip ${D.folders.has(f) ? 'on' : ''}" data-f="${esc(f)}">${esc(f)} <span class="mut">${fmtN(count.get(f))}</span></div>`).join('')}</div></div>`).join('')}</div>
+      ${months.map(({ m, name, folders: fs }) => `<div class="prmonth"><button class="link" data-m="${m}">${esc(name)}</button>
+        <div class="chips">${fs.map(([f, c]) => `<div class="chip ${D.folders.has(f) ? 'on' : ''}" data-f="${esc(f)}">${esc(f)} <span class="mut">${fmtN(c)}</span></div>`).join('')}</div></div>`).join('')}</div>
     <div class="panel"><h3>${t('print_how')}</h3>
       <div class="prmodes">${['manual', 'filter'].map(m => `<div class="prmode ${D.mode === m ? 'on' : ''}" data-mode="${m}"><b>${t('print_' + m)}</b><div class="mut small">${t(`print_${m}_sub`)}</div></div>`).join('')}</div>
       ${filter ? `<div class="row" style="margin-top:14px">
@@ -1373,6 +1409,7 @@ function printPass() {
     items, i: 0, dec: new Map(), before: new Map(),
     // Marked in a burst: nothing at first, except shots picked earlier.
     sel: new Map(items.map(u => [u.path, new Set(u.shots.map(r => r.path).filter(p => P.picks.has(relPath(p))))])),
+    noRate: true,   // digits mark shots of a burst here, so they never rate
     outLabel: t('stamp_skip'), outHint: t('h_skip'), keepLabel: t('stamp_print'), keepHint: t('h_print'),
     allow: d => {
       const u = P.swipe.items[P.swipe.i];
@@ -1530,11 +1567,41 @@ function toggleSeries(j) {
   $('#prWarn').hidden = true;
 }
 
+// ----- what to look at before printing
+
+let softMemo = { recs: null };
+const isSoft = r => {
+  if (softMemo.recs !== state.recs) softMemo = { recs: state.recs, set: new Set(findBlurry(state.recs).map(x => x.path)) };
+  return softMemo.set.has(r.path);
+};
+// Labs fill the paper and cut off what sticks out, evenly on both sides. `frame` is what stays, in % of a square cell.
+function printCheck(r, format) {
+  const [a, b] = format.split('x').map(Number), res = { soft: isSoft(r), crop: 0, low: false };
+  if (!r.px) return res;
+  const [w, h] = r.px, ar = w / h, paper = w >= h ? b / a : a / b;
+  const iw = Math.min(100, 100 * ar), ih = Math.min(100, 100 / ar);
+  const cw = Math.min(iw, ih * paper), ch = Math.min(ih, iw / paper);
+  res.crop = Math.round(100 * (1 - (cw * ch) / (iw * ih)));
+  res.frame = `left:${(100 - cw) / 2}%;top:${(100 - ch) / 2}%;width:${cw}%;height:${ch}%`;
+  // Under 150 dots per inch softness shows at arm's length.
+  res.low = (w * cw / iw) / ((w >= h ? b : a) / 2.54) < 150;
+  return res;
+}
+function printMarks(r, format) {
+  const c = printCheck(r, format);
+  return `${c.crop ? `<i class="crop" style="${c.frame}"></i>` : ''}
+    <span class="prwarn">${[c.crop && t('print_crop', c.crop), c.low && t('print_low'), c.soft && t('print_soft')].filter(Boolean).map(x => `<span>${x}</span>`).join('')}</span>`;
+}
+
 function viewPrintFinal(main) {
   const P = state.print, items = printPicked(), todo = items.filter(r => !P.picks.get(relPath(r.path)).done);
   const pick = r => P.picks.get(relPath(r.path));
   const summary = () => PRINT_FORMATS.map(f => [f, items.reduce((n, r) => n + (pick(r).format === f ? pick(r).copies : 0), 0)])
     .filter(([, n]) => n).map(([f, n]) => `${fmtLabel(f)}: ${fmtN(n)}`).join(' · ');
+  const warn = () => {
+    const c = items.map(r => printCheck(r, pick(r).format)), n = k => c.filter(x => x[k]).length;
+    return [[n('crop'), 'print_n_crop'], [n('low'), 'print_n_low'], [n('soft'), 'print_n_soft']].filter(([x]) => x).map(([x, k]) => t(k, fmtN(x))).join(' · ');
+  };
   const opts = cur => PRINT_FORMATS.map(f => `<option value="${f}" ${f === cur ? 'selected' : ''}>${fmtLabel(f)}</option>`).join('');
   const top = `<div class="row" style="margin-bottom:6px"><button class="btn" id="prHome">← ${t('print_albums')}</button><h1 style="margin:0">${esc(P.album.name)}</h1>
     <span class="grow"></span><button class="btn" id="prBack">${t('print_more')}</button></div>`;
@@ -1555,14 +1622,15 @@ function viewPrintFinal(main) {
       <span class="mut" id="prSum">${summary()}</span><span class="grow"></span>
       ${P.album.dir ? `<button class="btn ${todo.length ? '' : 'primary'}" id="prOpen">${icon('folder', 15)} ${revealLabel()}</button>` : ''}
       ${todo.length ? `<button class="btn primary" id="prGo" ${state.busy ? 'disabled' : ''}>${t('print_do', shots(todo.length))}</button>` : ''}</div>
+    <p class="mut" id="prWarns">${warn()}</p>
     <div class="grid prgrid">${items.map((r, i) => { const d = pick(r).done, off = d ? 'disabled' : ''; return `<div class="prc" data-i="${i}">
-      <div class="cell"><img data-path="${esc(r.path)}" alt=""><span class="fname">${esc(r.folder)} · ${esc(r.name)}</span>
+      <div class="cell"><img data-path="${esc(r.path)}" alt=""><span class="fname">${esc(r.folder)} · ${esc(r.name)}</span><span class="marks">${printMarks(r, pick(r).format)}</span>
         ${d ? `<span class="tag">${t('print_copied')}</span><button class="btn predit">${t('print_edit')}</button>` : `<button class="prx" title="${t('print_remove')}">✕</button>`}</div>
       <div class="prctl"><select ${off} title="${t('print_size')}">${opts(pick(r).format)}</select>
         <span class="step" title="${t('print_copies')}"><button ${off} data-d="-1">−</button><b>${pick(r).copies}</b><button ${off} data-d="1">+</button></span></div></div>`; }).join('')}</div>`;
   back();
   lazyThumbs(main, 640);
-  const changed = () => { savePrint(); $('#prSum', main).textContent = summary(); };
+  const changed = () => { savePrint(); $('#prSum', main).textContent = summary(); $('#prWarns', main).textContent = warn(); };
   $('#prAll', main)?.addEventListener('change', e => { todo.forEach(r => (pick(r).format = e.target.value)); savePrint(); render(); });
   $('#prGo', main)?.addEventListener('click', () => exportPrint(todo));
   $('#prOpen', main)?.addEventListener('click', () => opener.revealItemInDir([state.lib, '_print', P.album.dir].join('/')).catch(showError));
@@ -1575,7 +1643,7 @@ function viewPrintFinal(main) {
   main.querySelectorAll('.prc').forEach(el => {
     const r = items[+el.dataset.i], k = relPath(r.path);
     $('.cell', el).onmouseenter = () => (hoverPath = r.path);
-    $('.prctl select', el).onchange = e => { pick(r).format = e.target.value; changed(); };
+    $('.prctl select', el).onchange = e => { pick(r).format = e.target.value; $('.marks', el).innerHTML = printMarks(r, e.target.value); changed(); };
     el.querySelectorAll('.step button').forEach(b => (b.onclick = () => {
       pick(r).copies = clamp(pick(r).copies + +b.dataset.d, 1, 99);
       $('.step b', el).textContent = pick(r).copies;
@@ -1812,6 +1880,7 @@ async function loadStars() {
 async function setStars(paths, on) {
   try {
     state.stars = new Set(await invoke('set_stars', { library: state.lib, paths, on }));
+    backupState();
   } catch (e) { showError(e); }
   render();
 }
@@ -1826,6 +1895,7 @@ async function loadMeta() {
 async function setMeta(paths, rating, label) {
   try {
     state.meta = await invoke('set_meta', { library: state.lib, paths, rating, label });
+    backupState();
   } catch (e) { showError(e); }
   render();
 }
@@ -1978,6 +2048,7 @@ function viewGallery(main) {
     state.videos = [];
   }
   const shown = galleryShown();
+  if (G.compare) return viewCompare(main);
   if (G.open != null) return viewViewer(main, shown);
   const h = +ls('gsize', '180');
   const photos = shown.filter(i => !i.video).length, vids = shown.length - photos;
@@ -1991,9 +2062,11 @@ function viewGallery(main) {
       <select id="glabel"><option value="">${t('label_any')}</option>${Object.keys(LABELS).map(n => `<option value="${n}" ${G.label === n ? 'selected' : ''}>${t('label_' + n)}</option>`).join('')}<option value="none" ${G.label === 'none' ? 'selected' : ''}>${t('label_none')}</option></select>
       <label class="tgl" title="${t('stacks_hint')}"><input type="checkbox" id="gstacks" ${stacksOn() ? 'checked' : ''}> ${t('stacks')}</label>
       <input type="range" id="gsize" min="110" max="340" step="10" value="${h}" title="${t('g_size')}">
+      ${G.scope !== '*' && state.recs.some(r => r.folder === G.scope) ? `<button class="btn" id="gcull">${t('cull_this')}</button>` : ''}
       <button class="btn ${G.selecting ? 'on' : ''}" id="gselect">${t('g_select')}</button></div>
     ${shown.length ? '<div class="g-canvas" id="gcanvas"></div>' + selBar()
       : `<div class="empty"><div class="big">${icon(G.filter === 'stars' ? 'star' : 'gallery', 54)}</div><h2>${t('g_empty')}</h2>${G.filter === 'stars' ? t('g_empty_stars') : ''}</div>`}`;
+  $('#gcull', main)?.addEventListener('click', () => cullFolder(G.scope));
   $('#gscope', main).onchange = e => { G.scope = e.target.value; render(); };
   $('#grate', main).onchange = e => { G.rating = +e.target.value; render(); };
   $('#glabel', main).onchange = e => { G.label = e.target.value; render(); };
@@ -2090,6 +2163,7 @@ function selBar() {
   const paths = [...G.sel], allStar = n && paths.every(isStar);
   return `<div class="selbar" id="selbar"><b>${t('g_selected', fmtN(n))}</b>
     <button class="btn" id="sStar" ${n ? '' : 'disabled'}>${icon('star', 15)} ${allStar ? t('g_unstar_sel') : t('g_star_sel')}</button>
+    <button class="btn" id="sCompare" title="${t('cmp_hint')}" ${canCompare() ? '' : 'disabled'}>${t('g_compare')}</button>
     ${n ? rateControls(paths, 's') : ''}
     <button class="btn" id="sTime" ${n && !state.busy ? '' : 'disabled'}>${t('g_time')}</button>
     <button class="btn" id="sReject" ${n && !state.busy ? '' : 'disabled'}>${t('g_reject_sel')}</button>
@@ -2104,6 +2178,7 @@ function bindSelBar(main, shown) {
   if (!bar) return;
   $('#sStar', bar).onclick = () => { const p = [...G.sel]; setStars(p, !p.every(isStar)); };
   $('#sReject', bar).onclick = () => applyMoves('rejects', [...G.sel])?.then(() => { G.sel.clear(); G.selecting = false; render(); });
+  $('#sCompare', bar).onclick = () => { G.compare = [...G.sel]; resetZoom(); render(); };
   $('#sReveal', bar).onclick = () => revealFiles([...G.sel]);
   bindShare(bar, 's', () => [...G.sel]);
   $('#sTime', bar).onclick = () => openShift([...G.sel]);
@@ -2144,6 +2219,50 @@ function galleryKey(e) {
   return false;
 }
 
+// ----- 2–4 chosen shots side by side with one zoom
+
+const canCompare = () => {
+  const { sel } = state.gallery;
+  return sel.size >= 2 && sel.size <= 4 && state.recs.filter(r => sel.has(r.path)).length === sel.size;
+};
+function closeCompare() {
+  state.gallery.compare = null;
+  resetZoom();
+  render();
+}
+function viewCompare(main) {
+  const G = state.gallery, items = G.compare.map(p => state.recs.find(r => r.path === p)).filter(Boolean);
+  if (items.length < 2) { G.compare = null; return viewGallery(main); }
+  if (!items.some(r => r.path === hoverPath)) hoverPath = items[0].path;
+  main.classList.add('fill');
+  main.innerHTML = `<div class="rv-head"><button class="btn" id="cBack">←</button><b>${t('g_compare')}</b></div>
+    <div class="rv-stage">${items.map((r, j) => `<div class="cmp">
+      <div class="shot zoom keep" data-j="${j}"><img class="zimg" data-path="${esc(r.path)}" alt=""><span class="zbadge"></span>
+        <span class="fname">${esc(r.folder)} · ${esc(r.name)}</span></div>
+      <div class="cmp-ctl">${rateControls([r.path], 'c' + j)}
+        <button class="btn ${isStar(r.path) ? 'starred' : ''}" data-star="${j}" title="${isStar(r.path) ? t('v_unstar') : t('v_star')}">${icon('star', 15)}</button>
+        <button class="btn" data-out="${j}" ${state.busy ? 'disabled' : ''}>${t('g_reject_sel')}</button></div></div>`).join('')}</div>
+    <div class="rv-foot"><span><kbd>${t('h_wheel')}</kbd> ${t('h_zoom_sync')}</span><span><kbd>${t('h_click')}</kbd> ${t('h_1to1')}</span>
+      <span><kbd>1</kbd>–<kbd>5</kbd> ${t('h_rate')}</span><span><kbd>6</kbd>–<kbd>9</kbd> ${t('h_label')}</span><span><kbd>F</kbd> ${t('h_star')}</span>
+      <span>${t('cmp_keys')}</span><span><kbd>Esc</kbd> ${t('h_close')}</span></div>`;
+  fillThumbs(main, 1400);
+  const boxes = [...main.querySelectorAll('.zoom')], apply = bindZoom(boxes);
+  viewerZoom = { box: boxes[0], apply };
+  const mark = () => boxes.forEach((b, j) => b.classList.toggle('cur', items[j].path === hoverPath));
+  mark();
+  boxes.forEach((b, j) => {
+    b.onmouseenter = () => { hoverPath = items[j].path; mark(); };
+    b.onclick = () => zoom1to1(b, apply);
+    bindRate(main, 'c' + j, [items[j].path]);
+  });
+  $('#cBack', main).onclick = closeCompare;
+  main.querySelectorAll('[data-star]').forEach(b => (b.onclick = () => toggleStar(items[+b.dataset.star].path)));
+  main.querySelectorAll('[data-out]').forEach(b => (b.onclick = () => {
+    const p = items[+b.dataset.out].path;
+    applyMoves('rejects', [p], () => { G.compare = G.compare.filter(x => x !== p); G.sel.delete(p); });
+  }));
+}
+
 let viewerZoom = null;
 function openViewer(i) {
   state.gallery.open = i;
@@ -2163,7 +2282,7 @@ function stepViewer(d) {
   let k = shown.indexOf(cur) + d;
   if (k < 0 || k >= shown.length) return;
   G.open = all.indexOf(shown[k]);
-  resetZoom();
+  keepZoom();
   render();
 }
 function viewViewer(main, shown) {
@@ -2448,7 +2567,7 @@ async function viewSettings(main) {
       <div class="pathrow">${icon('folder', 16)}<span class="${state.backup ? '' : 'mut'}">${esc(state.backup || t('s_backup_none'))}</span>
         <button class="btn" id="bPick">${t('s_backup_pick')}</button>
         ${state.backup ? `<button class="btn" id="bOff">${t('s_backup_off')}</button>` : ''}</div>
-      ${state.backup ? `<div class="row" style="margin-top:10px"><button class="btn" id="bSync" ${state.busy ? 'disabled' : ''}>${t('s_backup_sync')}</button></div>` : ''}</div>
+      ${state.backup ? `<div class="row" style="margin-top:10px"><button class="btn" id="bSync" ${state.busy ? 'disabled' : ''}>${t('s_backup_sync')}</button><span class="mut small" id="bState"></span></div>` : ''}</div>
     <div class="panel"><h3>${t('upd_title')}</h3><div class="row"><span class="mut" id="uVer"></span><span class="grow"></span>
       <label class="tgl"><input type="checkbox" id="uAuto" ${autoUpd() ? 'checked' : ''}> ${t('upd_auto')}</label>
       <button class="btn" id="uCheck" ${state.busy ? 'disabled' : ''}>${t('upd_check')}</button></div><div class="small" id="uRes" style="margin-top:8px"></div></div>
@@ -2470,6 +2589,8 @@ async function viewSettings(main) {
     const dir = await dialog.open({ directory: true, defaultPath: state.backup || undefined });
     if (dir) setB(dir);
   };
+  if (state.backup) invoke('backup_state', { library: state.lib }).then(() => 'state_saved', () => 'state_offline')
+    .then(k => { const el = $('#bState', main); if (el) el.textContent = t(k); });
   $('#bOff', main)?.addEventListener('click', () => setB(null));
   window.__TAURI__.app?.getVersion?.().then(v => { const el = $('#uVer', main); if (el) el.textContent = t('upd_version', v); }).catch(() => {});
   $('#uAuto', main).onchange = e => lsSet('autoupd', e.target.checked ? '1' : '0');
@@ -2484,7 +2605,7 @@ async function viewSettings(main) {
   };
   $('#bSync', main)?.addEventListener('click', () => task('backup', t('task_backup'), async () => {
     const r = await invoke('backup_sync', { library: state.lib });
-    toast(t('sync_done', files(r.copied), gb(r.bytes)) + (r.failed.length ? ` · ${t('rep_backup_failed', files(r.failed.length))}` : ''), 9000);
+    toast(t('sync_done', files(r.copied), gb(r.bytes)) + (r.replaced ? ` · ${t('sync_replaced', files(r.replaced))}` : '') + (r.failed.length ? ` · ${t('rep_backup_failed', files(r.failed.length))}` : ''), 9000);
   }));
 }
 
@@ -2498,6 +2619,7 @@ function setLib(lib) {
     state.videos = null;
     state.print = null;
     state.gallery.open = null;
+    state.gallery.compare = null;
     state.gallery.sel.clear();
   }
   state.lib = lib;
@@ -2535,7 +2657,6 @@ function updateNav() {
     const el = $('#b-' + v);
     el.textContent = counts[v] ? fmtN(counts[v]) : '';
   });
-  $('#nav [data-view="mindful"]').hidden = !(M?.items.length || state.view === 'mindful');
 }
 
 // ---------- routing & keys ----------
@@ -2551,6 +2672,7 @@ function render() {
 }
 function go(v) {
   state.view = v;
+  state.gallery.compare = null;
   const main = $('#main');
   main.scrollTop = 0;
   main.classList.remove('enter');
@@ -2565,6 +2687,14 @@ let hoverPath = null;
 addEventListener('keydown', e => {
   if (['SELECT', 'INPUT'].includes(e.target.tagName)) return;
   if ($('.modal-bg')) { if (e.key === 'Escape') $('.modal-bg').remove(); return; }
+  if (state.view === 'gallery' && state.gallery.compare) {
+    if (e.metaKey || e.ctrlKey) return;
+    if (e.key === 'Escape') { if (Z.s > 1) { resetZoom(); viewerZoom.apply(); } else closeCompare(); }
+    else if (e.key === ' ') { e.preventDefault(); zoom1to1(viewerZoom.box, viewerZoom.apply); }
+    else if (e.code === 'KeyF') toggleStar(hoverPath);
+    else rateKey(e.key, [hoverPath]);
+    return;
+  }
   if (state.view === 'gallery' && state.gallery.open == null && galleryKey(e)) return;
   if ((e.metaKey || e.ctrlKey) && e.code === 'KeyC' && state.view === 'gallery' && state.gallery.open != null && !getSelection().toString()) {
     const it = galleryShown()[state.gallery.open];
@@ -2609,7 +2739,7 @@ addEventListener('keydown', e => {
     else if (k === ' ') { e.preventDefault(); if (swipeZoom?.card.isConnected) zoom1to1(swipeZoom.card, swipeZoom.apply); }
     else if (k === 'i') toggleExif();
     else if (swipe.items[swipe.i].shots?.length > 1) { if (/^[1-9]$/.test(k)) toggleSeries(+k - 1); }
-    else if (/^[0-9]$/.test(k)) rateKey(k, [swipe.items[swipe.i].path]);
+    else if (!swipe.noRate && /^[0-9]$/.test(k)) rateKey(k, [swipe.items[swipe.i].path]);
   } else if (swipe?.items?.length && k === 'backspace') {
     e.preventDefault();
     swipeBack(swipe);
@@ -2635,6 +2765,7 @@ addEventListener('keyup', e => {
   render();
   loadReview().then(updateNav).catch(() => {});
   loadStars();
+  backupState(5000);
   if (autoUpd()) setTimeout(() => checkUpdate(true), 4000);
   await pollCards();
   setInterval(pollCards, 2500);

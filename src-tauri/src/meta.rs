@@ -152,6 +152,50 @@ fn write_xmp(path: &Path, props: &[(&str, &str, Option<String>)]) -> Result<(), 
     fs::rename(&tmp, path).map_err(err)
 }
 
+fn read_prop(x: &str, tag: &str) -> Option<String> {
+    let cut = |open: String, close: &str| {
+        let a = x.find(&open)? + open.len();
+        Some(x[a..a + x[a..].find(close)?].trim().to_string())
+    };
+    cut(format!(" {tag}=\""), "\"").or_else(|| cut(format!("<{tag}>"), "<"))
+}
+
+/// Take over the rating and label another program wrote into the sidecar. Keepframe writes its own changes there at
+/// once, so a value that differs is newer. What the sidecar doesn't say stays as it is.
+fn adopt(e: &mut Meta, sidecar: &Path) -> bool {
+    let Ok(x) = fs::read_to_string(sidecar) else { return false };
+    let old = e.clone();
+    if let Some(r) = read_prop(&x, "xmp:Rating").and_then(|r| r.parse::<i32>().ok()).filter(|r| (1..=5).contains(r)) {
+        e.rating = r;
+    }
+    if let Some(l) = read_prop(&x, "xmp:Label").and_then(|l| LABELS.iter().find(|x| x.eq_ignore_ascii_case(&l))) {
+        e.label = l.to_string();
+    }
+    *e != old
+}
+
+/// Ratings and labels set in Lightroom & co. since the last look, for the given shots of the library.
+pub fn pull(lib: &Path, shots: &[&Path]) {
+    let key = |dir: PathBuf, p: &Path| (dir, stem(p));
+    let mut found: HashMap<(PathBuf, String), Vec<PathBuf>> = HashMap::new();
+    for p in walk_files(lib, false).into_iter().filter(|p| ext(p) == "xmp") {
+        found.entry(key(photo_dir_of(p.parent().unwrap(), lib), &p)).or_default().push(p);
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut m = load(lib);
+    let mut hit = false;
+    for p in shots {
+        for sc in found.get(&key(photo_dir_of(p.parent().unwrap(), lib), p)).into_iter().flatten() {
+            hit |= adopt(m.entry(rel(lib, p)).or_default(), sc);
+        }
+    }
+    if hit {
+        let _ = save(lib, &m);
+    }
+}
+
 /// Set rating (0–5, None = unchanged) and/or label (Some("") clears) on several shots.
 pub fn set(lib: &str, paths: &[String], rating: Option<i32>, label: Option<String>) -> Result<HashMap<String, Meta>, String> {
     let lib = Path::new(lib);
@@ -159,6 +203,9 @@ pub fn set(lib: &str, paths: &[String], rating: Option<i32>, label: Option<Strin
     for p in paths {
         let p = Path::new(p);
         let e = m.entry(rel(lib, p)).or_default();
+        for sc in sidecars(p) {
+            adopt(e, &sc);
+        }
         if let Some(r) = rating {
             e.rating = r.clamp(0, 5);
         }
@@ -166,11 +213,16 @@ pub fn set(lib: &str, paths: &[String], rating: Option<i32>, label: Option<Strin
             e.label = LABELS.iter().find(|x| x.eq_ignore_ascii_case(l)).map(|x| x.to_string()).unwrap_or_default();
         }
         let (r, l) = (e.rating, e.label.clone());
+        // Only what was changed here: the rest of the sidecar belongs to whoever wrote it.
+        let mut props = vec![];
+        if rating.is_some() {
+            props.push(("xmp", "Rating", (r > 0).then(|| r.to_string())));
+        }
+        if label.is_some() {
+            props.push(("xmp", "Label", (!l.is_empty()).then(|| l.clone())));
+        }
         for sc in sidecars(p) {
-            write_xmp(&sc, &[
-                ("xmp", "Rating", (r > 0).then(|| r.to_string())),
-                ("xmp", "Label", (!l.is_empty()).then(|| l.clone())),
-            ])?;
+            write_xmp(&sc, &props)?;
         }
     }
     save(lib, &m)?;

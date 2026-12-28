@@ -43,6 +43,9 @@ pub struct Rec {
     /// [latitude, longitude] from EXIF GPS, when the camera recorded it.
     #[serde(default)]
     pub gps: Option<[f64; 2]>,
+    /// Full size of the picture as displayed, in pixels.
+    #[serde(default)]
+    pub px: Option<[u32; 2]>,
     /// Record format version; older cached records are recomputed.
     #[serde(default)]
     pub ver: u32,
@@ -182,6 +185,11 @@ fn metrics(g: &GrayImage) -> (f32, f32, f32, f32, (f32, f32), String) {
     (mean, hi, lo, sharp, at, format!("{bits:016x}"))
 }
 
+fn pixels(jpg: &Path, rotated: bool) -> Option<[u32; 2]> {
+    let (w, h) = image::ImageReader::open(jpg).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    Some(if rotated { [h, w] } else { [w, h] })
+}
+
 fn analyze_one(cache: &Path, p: &Path, lib: &Path, meta: &fs::Metadata) -> Option<Rec> {
     let src = jpeg_for(cache, p)?;
     let ex = exif_for(p, &src);
@@ -222,6 +230,7 @@ fn analyze_one(cache: &Path, p: &Path, lib: &Path, meta: &fs::Metadata) -> Optio
         sharp_u: Some(u),
         sharp_v: Some(v),
         gps: ex.as_ref().and_then(gps),
+        px: pixels(&src, rotated),
         ver: REC_VER,
         dhash,
     })
@@ -314,6 +323,10 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, cache_dir: &Path, lib: &str) -
                     if let Some(f) = p.parent().and_then(|d| photo_dir_of(d, lib).strip_prefix(lib).ok().map(|f| f.to_string_lossy().to_string())) {
                         r.folder = f;
                     }
+                    // Records made before 0.6 don't know the size; reading it is quick.
+                    if r.px.is_none() {
+                        r.px = jpeg_for(cache_dir, p).and_then(|j| pixels(&j, matches!(r.orient, 5..=8)));
+                    }
                     Some(r)
                 }
                 _ => analyze_one(cache_dir, p, lib, m),
@@ -328,6 +341,7 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, cache_dir: &Path, lib: &str) -
 
     let map: HashMap<String, Rec> = recs.iter().map(|r| (r.path.clone(), r.clone())).collect();
     let _ = write_json(&cache_file, &map);
+    crate::meta::pull(lib, &recs.iter().map(|r| Path::new(&r.path)).collect::<Vec<_>>());
     Ok(recs)
 }
 

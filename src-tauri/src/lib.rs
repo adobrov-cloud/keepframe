@@ -101,6 +101,12 @@ async fn backup_sync(app: AppHandle, library: String) -> Result<import::SyncRepo
 }
 
 #[tauri::command]
+async fn backup_state(app: AppHandle, library: String) -> Result<usize, String> {
+    let backup = get_settings(app.clone()).backup.ok_or("@err_no_backup")?;
+    blocking(move || import::backup_state(Path::new(&library), Path::new(&backup))).await
+}
+
+#[tauri::command]
 async fn exact_copies(app: AppHandle, library: String) -> Result<Vec<verify::CopyGroup>, String> {
     blocking(move || Ok(verify::exact_copies(&app, &library))).await
 }
@@ -333,6 +339,7 @@ pub fn run() {
             set_stars,
             set_backup,
             backup_sync,
+            backup_state,
             get_meta,
             set_meta,
             shift_time,
@@ -426,6 +433,60 @@ mod tests {
         assert_eq!((back.len(), back[0].raws), (1, 1));
         crate::review::restore(&s(&lib), vec![back[0].path.clone()]).unwrap();
         assert!(a.exists() && lib.join(&named).join(format!("{day} RAW/A.RAF")).exists());
+    }
+
+    /// The second copy keeps earlier versions and the library's state; ratings travel both ways through sidecars.
+    #[test]
+    fn copies_and_sidecars() {
+        use std::fs;
+        let app = tauri::test::mock_app();
+        let h = app.handle();
+        let d = crate::util::test_dir("copies");
+        let (lib, backup) = (d.join("lib"), d.join("backup"));
+        let day = lib.join("2026-12-06");
+        for p in [&day.join("2026-12-06 RAW"), &backup] { fs::create_dir_all(p).unwrap(); }
+        let s = |p: &Path| p.to_string_lossy().to_string();
+        let a = day.join("A.JPG");
+        image::RgbImage::from_fn(60, 40, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 90])).save_with_format(&a, image::ImageFormat::Jpeg).unwrap();
+        fs::write(day.join("2026-12-06 RAW/A.RAF"), b"raw").unwrap();
+        // Rated in Lightroom: a colour label set here must not wipe the stars.
+        let xmp = day.join("2026-12-06 RAW/A.xmp");
+        let lr = |rating: i32| format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"r\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"{rating}\" crs:Exposure=\"+1\"/></rdf:RDF></x:xmpmeta>");
+        fs::write(&xmp, lr(4)).unwrap();
+        let m = crate::meta::set(&s(&lib), &[s(&a)], None, Some("Red".into())).unwrap();
+        assert_eq!((m["2026-12-06/A.JPG"].rating, m["2026-12-06/A.JPG"].label.as_str()), (4, "Red"));
+        let x = fs::read_to_string(&xmp).unwrap();
+        assert!(x.contains("xmp:Rating=\"4\"") && x.contains("xmp:Label=\"Red\"") && x.contains("crs:Exposure"));
+        // Changed in Lightroom later: the next analysis picks it up. A Lightroom reject (-1) is not a rating.
+        fs::write(&xmp, x.replace("Rating=\"4\"", "Rating=\"5\"")).unwrap();
+        let recs = crate::analyze::run(h, &d.join("cache"), &s(&lib)).unwrap();
+        assert_eq!(recs[0].px, Some([60, 40]));
+        assert_eq!(crate::meta::load(&lib)["2026-12-06/A.JPG"].rating, 5);
+        fs::write(&xmp, lr(-1)).unwrap();
+        crate::analyze::run(h, &d.join("cache"), &s(&lib)).unwrap();
+        assert_eq!(crate::meta::load(&lib)["2026-12-06/A.JPG"].rating, 5);
+
+        let sync = || crate::import::backup_sync(h, &s(&lib), &s(&backup)).unwrap();
+        let r = sync();
+        assert_eq!((r.copied, r.replaced, r.failed.len()), (3, 0, 0));
+        assert!(backup.join(".photo-sorter/meta.json").exists() && !backup.join(".photo-sorter/analysis.json").exists());
+        // The library's file got cut short: the whole one stays in the second copy. An empty one is refused.
+        let good = fs::read(&a).unwrap();
+        fs::write(&a, &good[..good.len() / 2]).unwrap();
+        fs::write(&xmp, lr(3)).unwrap();
+        let r = sync();
+        assert_eq!((r.copied, r.replaced, r.failed.len()), (2, 1, 0));
+        let today = crate::util::day_folder(chrono::Local::now().date_naive());
+        assert_eq!(fs::read(backup.join(format!("_replaced/{today}/2026-12-06/A.JPG"))).unwrap(), good);
+        assert!(crate::util::walk_files(&backup, true).iter().all(|p| !p.starts_with(backup.join("_replaced"))));
+        fs::write(&a, b"").unwrap();
+        assert_eq!(sync().failed.len(), 1);
+        assert!(fs::metadata(backup.join("2026-12-06/A.JPG")).unwrap().len() > 0);
+        // State: only what changed is copied, and the day's version is in the history.
+        assert_eq!(crate::import::backup_state(&lib, &backup).unwrap(), 0);
+        crate::review::set_stars(&s(&lib), &[s(&a)], true).unwrap();
+        assert_eq!(crate::import::backup_state(&lib, &backup).unwrap(), 1);
+        assert!(backup.join(format!(".photo-sorter/history/{today}/stars.json")).exists());
     }
 
     /// End-to-end on real files: PS_CARD (folder with DCIM) and PS_LIB (scratch library).

@@ -36,17 +36,17 @@ Nothing is ever deleted. Rejected shots go to `_review (…)` folders next to yo
 
 **🌙 Low light and slow shutter.** *Blurry* finds frames noticeably softer than the rest of the same day and shows the sharpest 100 % crop of each, so motion blur and missed focus are obvious at a glance. *Statistics* then tells you why: ISO, shutter and aperture habits, and concrete settings to change.
 
-**🗂 Finding the keepers.** The *Gallery* shows the whole library by day, with videos. Star favourites, multi-select with Shift/⌘, reject in bulk, share via AirDrop, Messages or Mail, copy with ⌘C straight into a chat, open in Preview or reveal in Finder.
+**🗂 Finding the keepers.** The *Gallery* shows the whole library by day, with videos. Star favourites, multi-select with Shift/⌘, reject in bulk, compare 2–4 shots with one zoom, share via AirDrop, Messages or Mail, copy with ⌘C straight into a chat, open in Preview or reveal in Finder.
 
 **💾 Before formatting the card.** *Verify card* hashes every file on the card — including videos the camera keeps outside `DCIM` and formats the app doesn't know — and lists anything missing. A checksum file is saved with the library.
 
-**🗄 Two copies before formatting.** Point Keepframe at an external drive or NAS and every import goes there too, verified by checksum. *Verify card* then checks the backup as well, and one button brings the backup up to date with the whole library.
+**🗄 Two copies before formatting.** Point Keepframe at an external drive or NAS and every import goes there too, verified by checksum. *Verify card* then checks the backup as well, and one button brings the backup up to date with the whole library. Ratings, albums and culling are saved there too, and earlier versions of changed files are set aside in `_replaced`, never overwritten.
 
-**⭐ Working with Lightroom or Capture One.** Ratings 1–5 and colour labels (keys 1–5 and 6–9, as in Lightroom) are written to XMP sidecars next to the RAW, so the other app sees your picks. Your photos are never modified.
+**⭐ Working with Lightroom or Capture One.** Ratings 1–5 and colour labels (keys 1–5 and 6–9, as in Lightroom) are written to XMP sidecars next to the RAW, so the other app sees your picks, and ratings made there show up here. Your photos are never modified.
 
 **🕑 Camera clock was off.** Set the offset at import, or select shots later and shift their time: shots move to the right day folder together with their RAW, and the corrected time goes into the sidecar. Undo works as for any move.
 
-**🖨 Choosing photos to print.** Create a print album: give it a name and pick the folders. Then swipe through the shots — a burst is shown whole and you mark the ones you want — or let filters take every match by favourites, rating, label or orientation. Set the size and number of copies, and full-quality copies land in `_print/<album>/10x15/` and so on. Originals stay untouched.
+**🖨 Choosing photos to print.** Create a print album: give it a name and pick the folders. Then swipe through the shots — a burst is shown whole and you mark the ones you want — or let filters take every match by favourites, rating, label or orientation. Set the size and number of copies, and full-quality copies land in `_print/<album>/10x15/` and so on, one file per copy. A frame shows what the lab will crop, and shots short on pixels or sharpness are marked. Originals stay untouched.
 
 **📷 Any camera.** JPG, HEIF and RAW from Fujifilm, Canon, Nikon, Sony, Olympus, Panasonic, Pentax, Leica, Hasselblad, Sigma, GoPro, DJI… RAW-only shooters get the full experience too: the app uses the full-size preview every camera embeds in its RAW files.
 

@@ -236,7 +236,7 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, items: Vec<Item>, lib: &str, b
                         // The drive went away half-way; without this check its folder would be made anew on the system disk.
                         Err("@err_no_backup".to_string())
                     } else {
-                        fs::create_dir_all(&bdir).map_err(err).and_then(|_| copy_verified(&dst, &bdst)).and_then(|h| {
+                        to_backup(b, &dst, &bdst).and_then(|h| {
                             if h == hash { Ok(()) } else { Err("@err_checksum".to_string()) }
                         })
                     };
@@ -267,6 +267,9 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, items: Vec<Item>, lib: &str, b
         .filter(|(d, p)| viewable(p) || (is_raw(p) && !with_photo.contains(&(d.clone(), stem(p)))))
         .map(|(_, p)| p.to_string_lossy().into())
         .collect();
+    if let Some(b) = backup.as_ref().filter(|b| b.is_dir()) {
+        let _ = backup_state(lib, b);
+    }
     emit(app, "import", total, total, "@done");
     let mut f: Vec<String> = folders.into_iter().collect();
     f.sort();
@@ -276,6 +279,8 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, items: Vec<Item>, lib: &str, b
 
 #[derive(Serialize, Default)]
 pub struct SyncReport {
+    /// Copied files that had another version in the second copy; it was set aside.
+    pub replaced: usize,
     pub copied: usize,
     pub skipped: usize,
     pub bytes: u64,
@@ -284,6 +289,60 @@ pub struct SyncReport {
 
 /// Bring the backup folder up to date with the whole library (review folders included), verifying every copy.
 /// Files already there with the same size are left alone; nothing in the backup is ever deleted.
+/// Copy a library file to the second copy. A different version already there is set aside in "_replaced/<date>/", never
+/// overwritten: the library's file may be the damaged one.
+fn to_backup(backup: &Path, src: &Path, dst: &Path) -> Result<String, String> {
+    if fs::metadata(src).map_err(err)?.len() == 0 && fs::metadata(dst).is_ok_and(|m| m.len() > 0) {
+        return Err("@err_empty".into());
+    }
+    fs::create_dir_all(dst.parent().unwrap()).map_err(err)?;
+    if !dst.exists() || ext(dst) == "xmp" {
+        return copy_verified(src, dst);
+    }
+    // The new version is complete on the drive before the old one moves away.
+    let fresh = dst.with_file_name(format!(".{}.new", dst.file_name().unwrap().to_string_lossy()));
+    let hash = copy_verified(src, &fresh)?;
+    let old = backup.join(REPLACED_DIR).join(day_folder(chrono::Local::now().date_naive())).join(dst.strip_prefix(backup).map_err(err)?);
+    let dir = old.parent().unwrap();
+    fs::create_dir_all(dir).map_err(err)?;
+    fs::rename(dst, free_path(dir, &old.file_name().unwrap().to_string_lossy())).map_err(err)?;
+    fs::rename(&fresh, dst).map_err(err)?;
+    Ok(hash)
+}
+
+/// Ratings, favourites, albums, culling and the undo journal go to the second copy too, at the same place as in the
+/// library, so the copy opens as a library of its own. Every day's last version also stays in "history/<date>/".
+pub fn backup_state(lib: &Path, backup: &Path) -> Result<usize, String> {
+    if !backup.is_dir() {
+        return Err("@err_no_backup".into());
+    }
+    let from = lib.join(".photo-sorter");
+    let to = backup.join(".photo-sorter");
+    let today = to.join("history").join(day_folder(chrono::Local::now().date_naive()));
+    let mut n = 0;
+    for sub in ["", "checksums"] {
+        for p in fs::read_dir(from.join(sub)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            // Caches are rebuilt from the photos.
+            if sub.is_empty() && (ext(&p) != "json" || name == "analysis.json" || name.starts_with("hashes")) {
+                continue;
+            }
+            let dst = to.join(sub).join(&name);
+            if fs::read(&dst).ok() == Some(fs::read(&p).map_err(err)?) {
+                continue;
+            }
+            fs::create_dir_all(dst.parent().unwrap()).map_err(err)?;
+            copy_verified(&p, &dst)?;
+            if sub.is_empty() {
+                fs::create_dir_all(&today).map_err(err)?;
+                copy_verified(&p, &today.join(&name))?;
+            }
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 pub fn backup_sync<R: tauri::Runtime>(app: &AppHandle<R>, lib: &str, backup: &str) -> Result<SyncReport, String> {
     let (lib, backup) = (Path::new(lib), Path::new(backup));
     if !backup.is_dir() {
@@ -294,7 +353,11 @@ pub fn backup_sync<R: tauri::Runtime>(app: &AppHandle<R>, lib: &str, backup: &st
         .filter_map(|p| {
             let size = fs::metadata(&p).ok()?.len();
             let dst = backup.join(p.strip_prefix(lib).ok()?);
-            let same = fs::metadata(&dst).map(|m| m.len() == size).unwrap_or(false);
+            let mut same = fs::metadata(&dst).map(|m| m.len() == size).unwrap_or(false);
+            // Another rating often leaves the sidecar just as long.
+            if same && ext(&p) == "xmp" {
+                same = fs::read(&p).ok() == fs::read(&dst).ok();
+            }
             Some((p, dst, if same { u64::MAX } else { size }))
         })
         .collect();
@@ -307,11 +370,15 @@ pub fn backup_sync<R: tauri::Runtime>(app: &AppHandle<R>, lib: &str, backup: &st
             continue;
         }
         emit(app, "backup", done, total, &src.file_name().unwrap().to_string_lossy());
-        match dst.parent().map(fs::create_dir_all).transpose().map_err(err).and_then(|_| copy_verified(&src, &dst)) {
-            Ok(_) => { rep.copied += 1; rep.bytes += size; }
+        let old = dst.exists() && ext(&dst) != "xmp";
+        match to_backup(backup, &src, &dst) {
+            Ok(_) => { rep.replaced += old as usize; rep.copied += 1; rep.bytes += size; }
             Err(e) => rep.failed.push(format!("{}: {e}", src.strip_prefix(lib).unwrap_or(&src).display())),
         }
         done += size;
+    }
+    if let Err(e) = backup_state(lib, backup) {
+        rep.failed.push(format!(".photo-sorter: {e}"));
     }
     emit(app, "backup", total, total, "@done");
     Ok(rep)

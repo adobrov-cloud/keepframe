@@ -9,7 +9,7 @@
   --line: #434a50;
   --fg: #eef1f3;
   --fg2: #cfd7dd;
-  --mut: #999394;
+  --mut: #b5b0b1;
   --brand: #e63e35;
   --brand-ink: #ffffff;
   --ok: #b8c6d0;
@@ -41,7 +41,7 @@
     --line: #dce2e6;
     --fg: #2b3034;
     --fg2: #3f474d;
-    --mut: #7f797a;
+    --mut: #625d5e;
     --brand: #e63e35;
     --brand-ink: #ffffff;
     --ok: #627888;
@@ -388,7 +388,7 @@ main.selecting .gck { display: grid; }
 .gt.sel .gck { background: var(--brand); border-color: var(--brand); color: #fff; }
 .gt.sel { outline: 3px solid var(--brand); outline-offset: -3px; }
 .gt.sel img { filter: brightness(.85); }
-.selbar { position: sticky; bottom: 0; margin: 8px -30px -30px; padding: 12px 30px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+.selbar { position: sticky; bottom: -30px; margin: 8px -30px -30px; padding: 12px 30px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
   background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -8px 24px #0003; z-index: 6; }
 .btn.on { border-color: var(--brand); color: var(--brand); }
 
@@ -471,7 +471,7 @@ input.num { width: 62px; background: var(--panel2); color: var(--fg); border: 1p
 .prctl select { padding: 4px 8px; min-width: 0; }
 .prgrid { gap: 16px 12px; }
 .prgrid .cell { cursor: default; }
-.prx { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: #000a; color: #fff; cursor: pointer; }
+.prx { z-index: 2; position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: #000a; color: #fff; cursor: pointer; }
 .prx:hover { background: var(--bad); }
 .step { display: inline-flex; align-items: center; gap: 4px; }
 .step b { min-width: 22px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -493,5 +493,14 @@ input.num { width: 62px; background: var(--panel2); color: var(--fg); border: 1p
 .chk { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 .chk input { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); }
 .step button:disabled { opacity: .45; cursor: default; }
-.predit { position: absolute; top: 6px; right: 6px; padding: 3px 10px !important; font-size: 12px; }
+.predit { z-index: 2; position: absolute; top: 6px; right: 6px; padding: 3px 10px !important; font-size: 12px; }
 .prgrid .cell .tag { background: var(--ok); color: var(--ok-ink); }
+.crop { position: absolute; z-index: 1; border: 1.5px dashed #fff; box-shadow: 0 0 0 400px #000a; pointer-events: none; }
+.prwarn { position: absolute; left: 8px; bottom: 32px; right: 8px; z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
+.prwarn span { background: var(--brand); color: #fff; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 600; }
+.cmp { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 10px; }
+.cmp .shot { flex: 1; min-height: 0; width: 100%; outline-color: transparent; }
+.cmp .shot.cur { outline-color: var(--sel); }
+.cmp-ctl { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.prmonth > b { display: block; }
+.prmonth > b::first-letter { text-transform: uppercase; }
