@@ -197,7 +197,7 @@ fn analyze_one(cache: &Path, p: &Path, lib: &Path, meta: &fs::Metadata) -> Optio
         _ => (u, v),
     };
     // RAW-only shots count as part of their day folder, not of its "… RAW" folder.
-    let rel_parent = photo_dir_of(p.parent()?).strip_prefix(lib).ok()?.to_string_lossy().to_string();
+    let rel_parent = photo_dir_of(p.parent()?, lib).strip_prefix(lib).ok()?.to_string_lossy().to_string();
     let (w, h) = img.dimensions();
     let rotated = matches!(orient, 5..=8);
     Some(Rec {
@@ -242,23 +242,66 @@ fn shots(lib: &Path) -> Vec<PathBuf> {
                 return false;
             }
             let dir = p.parent().unwrap();
-            let base = photo_dir_of(dir);
+            let base = photo_dir_of(dir, lib);
             !have.contains(&key(&base, p)) && !have.contains(&key(dir, p))
         })
         .cloned()
         .collect()
 }
 
+/// A folder renamed outside the app: when most of the shots it had turn up in one other folder (same name, size and
+/// date), ratings, favourites, albums and culling decisions move to the new paths, and so does the analysis cache.
+fn follow_renames(lib: &Path, cache: &mut HashMap<String, Rec>, files: &[(PathBuf, fs::Metadata)]) {
+    let mut gone: HashMap<PathBuf, Vec<&Rec>> = HashMap::new();
+    for r in cache.values() {
+        if let Some(d) = Path::new(&r.path).parent().filter(|d| d.starts_with(lib) && !d.exists()) {
+            gone.entry(d.to_path_buf()).or_default().push(r);
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    let mut now: HashMap<(String, u64, i64), Vec<&PathBuf>> = HashMap::new();
+    for (p, m) in files.iter().filter(|(p, _)| !cache.contains_key(p.to_string_lossy().as_ref())) {
+        now.entry((p.file_name().unwrap_or_default().to_string_lossy().into(), m.len(), mtime_secs(m))).or_default().push(p);
+    }
+    let mut moved: HashMap<String, String> = HashMap::new();
+    let mut folders: HashMap<String, String> = HashMap::new();
+    for (old, recs) in gone {
+        let mut to: HashMap<&Path, Vec<(&str, &PathBuf)>> = HashMap::new();
+        for r in &recs {
+            for p in now.get(&(r.name.clone(), r.size, r.mtime)).into_iter().flatten() {
+                to.entry(p.parent().unwrap()).or_default().push((&r.path, p));
+            }
+        }
+        let Some((new, hits)) = to.into_iter().max_by_key(|(_, h)| h.len()) else { continue };
+        if hits.len() * 2 <= recs.len() {
+            continue;
+        }
+        moved.extend(hits.iter().map(|(a, p)| (a.to_string(), p.to_string_lossy().to_string())));
+        folders.insert(crate::meta::rel(lib, &old), crate::meta::rel(lib, new));
+    }
+    for (a, b) in &moved {
+        if let Some(mut r) = cache.remove(a) {
+            r.path = b.clone();
+            cache.insert(b.clone(), r);
+        }
+    }
+    let rel = |p: &str| crate::meta::rel(lib, Path::new(p));
+    crate::meta::rekey_many(lib, &moved.iter().map(|(a, b)| (rel(a), rel(b))).collect());
+    crate::print::rename_folders(lib, &folders);
+}
+
 pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, cache_dir: &Path, lib: &str) -> Result<Vec<Rec>, String> {
     let lib = Path::new(lib);
     let cache_file = state_dir(lib).join("analysis.json");
-    let cache: HashMap<String, Rec> =
-        fs::read(&cache_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut cache: HashMap<String, Rec> = read_json(&cache_file);
 
     let files: Vec<(PathBuf, fs::Metadata)> = shots(lib)
         .into_iter()
         .filter_map(|p| fs::metadata(&p).ok().map(|m| (p, m)))
         .collect();
+    follow_renames(lib, &mut cache, &files);
     let total = files.len() as u64;
     let done = AtomicU64::new(0);
     let recs: Vec<Rec> = files
@@ -268,7 +311,7 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, cache_dir: &Path, lib: &str) -
             let r = match cache.get(&key) {
                 Some(r) if r.size == m.len() && r.mtime == mtime_secs(m) && r.ver >= REC_VER => {
                     let mut r = r.clone();
-                    if let Some(f) = p.parent().and_then(|d| photo_dir_of(d).strip_prefix(lib).ok().map(|f| f.to_string_lossy().to_string())) {
+                    if let Some(f) = p.parent().and_then(|d| photo_dir_of(d, lib).strip_prefix(lib).ok().map(|f| f.to_string_lossy().to_string())) {
                         r.folder = f;
                     }
                     Some(r)
@@ -284,9 +327,7 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, cache_dir: &Path, lib: &str) -
         .collect();
 
     let map: HashMap<String, Rec> = recs.iter().map(|r| (r.path.clone(), r.clone())).collect();
-    if let Ok(b) = serde_json::to_vec(&map) {
-        let _ = fs::write(&cache_file, b);
-    }
+    let _ = write_json(&cache_file, &map);
     Ok(recs)
 }
 

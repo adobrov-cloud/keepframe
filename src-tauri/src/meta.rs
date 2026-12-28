@@ -48,31 +48,35 @@ fn file(lib: &Path) -> PathBuf {
 }
 
 pub fn load(lib: &Path) -> HashMap<String, Meta> {
-    fs::read(file(lib)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read_json(&file(lib))
 }
 
 fn save(lib: &Path, m: &HashMap<String, Meta>) -> Result<(), String> {
     let m: HashMap<_, _> = m.iter().filter(|(_, v)| **v != Meta::default()).collect();
-    fs::write(file(lib), serde_json::to_vec(&m).map_err(err)?).map_err(err)
+    write_json(&file(lib), &m)
 }
 
 pub fn rel(lib: &Path, p: &Path) -> String {
     p.strip_prefix(lib).unwrap_or(p).to_string_lossy().to_string()
 }
 
-/// A file moved inside the library: its rating, label, time shift and favourite follow it.
+/// A file moved inside the library: its rating, label, time shift, favourite, print and culling state follow it.
 pub fn rekey(lib: &Path, from: &Path, to: &Path) {
-    let (a, b) = (rel(lib, from), rel(lib, to));
-    crate::print::rekey(lib, &a, &b);
-    let mut m = load(lib);
-    if let Some(v) = m.remove(&a) {
-        m.insert(b.clone(), v);
-        let _ = save(lib, &m);
+    rekey_many(lib, &HashMap::from([(rel(lib, from), rel(lib, to))]));
+}
+
+/// Same for many files at once; keys and values are library-relative paths.
+pub fn rekey_many(lib: &Path, map: &HashMap<String, String>) {
+    crate::print::rekey(lib, map);
+    crate::cull::rekey(lib, map);
+    let m = load(lib);
+    if m.keys().any(|k| map.contains_key(k)) {
+        let _ = save(lib, &m.into_iter().map(|(k, v)| (map.get(&k).cloned().unwrap_or(k), v)).collect());
     }
     let stars = crate::review::stars(lib.to_str().unwrap_or_default());
-    if stars.contains(&a) {
-        let next: Vec<String> = stars.into_iter().map(|s| if s == a { b.clone() } else { s }).collect();
-        let _ = fs::write(state_dir(lib).join("stars.json"), serde_json::to_vec(&next).unwrap_or_default());
+    if stars.iter().any(|s| map.contains_key(s)) {
+        let next: Vec<String> = stars.into_iter().map(|s| map.get(&s).cloned().unwrap_or(s)).collect();
+        let _ = crate::review::save_stars(lib, &next);
     }
 }
 
@@ -83,9 +87,9 @@ pub fn raws_of(p: &Path) -> Vec<PathBuf> {
     }
     let dir = p.parent().unwrap();
     let st = stem(p);
-    let [inside, beside] = raw_dirs_of(dir);
-    [inside, beside, dir.to_path_buf()]
+    raw_dirs_of(dir)
         .iter()
+        .chain([&dir.to_path_buf()])
         .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()))
         .filter(|q| is_raw(q) && stem(q) == st)
         .collect()
@@ -216,7 +220,7 @@ pub fn shift_time(cache: &Path, lib: &str, paths: &[String], secs: i64) -> Resul
         let when = shot + Duration::seconds(shift);
         let dir = p.parent().unwrap().to_path_buf();
         // A RAW-only shot sits in the day folder's "… RAW" folder; the day folder is what moves.
-        let day_dir = photo_dir_of(&dir);
+        let day_dir = photo_dir_of(&dir, lib_p);
         let in_raw = day_dir != dir;
         let base = day_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let target = day_folder(when.date());

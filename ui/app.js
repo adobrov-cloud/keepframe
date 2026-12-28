@@ -92,9 +92,10 @@ const state = {
   verify: null,
   recs: null,          // analysis records for the library
   scope: { dupes: '*', blurry: '*', stats: '*' },
-  dupes: { groups: [], i: 0, keep: {} },
-  blurry: { items: [], i: 0, dec: new Map(), kept: new Set() },
+  dupes: { groups: [], i: 0 },
+  blurry: { items: [], i: 0, dec: new Map() },
   mindful: null,
+  cull: { dupes: new Map(), blurry: new Map(), kept: new Set() },  // decisions waiting to be applied, by library-relative path
   print: null,         // print albums; {albums, printed, draft, album, picks, skipped, swipe, final}
   review: { items: null, dir: null, folder: '*', sel: new Set() },
   videos: null,        // videos in the library
@@ -404,6 +405,7 @@ async function pickLibrary() {
     setLib(s.library);
     await loadStars();
     await loadMeta();
+    await loadCull();
     render();
   } catch (e) { showError(e); }
 }
@@ -448,8 +450,9 @@ function viewImport(main) {
   const p = state.plan;
   if (state.report) {
     const r = state.report;
-    html += `<div class="panel ${r.failed.length ? 'badbox' : 'okbox'}">
-      <h3>${r.failed.length ? t('rep_errors') : t('rep_done')}</h3>
+    const short = r.backup && (r.backup_unavailable || r.backup_failed.length);
+    html += `<div class="panel ${r.failed.length || short ? 'badbox' : 'okbox'}">
+      <h3>${r.failed.length ? t('rep_errors') : short ? t('rep_backup_short') : t('rep_done')}</h3>
       <div>${t('rep_line', files(r.copied), gb(r.bytes), r.skipped)}</div>
       ${r.failed.length ? `<div class="scroll small" style="margin-top:8px">${r.failed.map(f => esc(msg(f))).join('<br>')}</div>` : ''}
       ${r.backup ? (r.backup_unavailable ? `<div class="panel warnbox" style="margin:10px 0 0">${t('rep_backup_unavail')}</div>`
@@ -468,6 +471,8 @@ function viewImport(main) {
     <div class="kpi"><b>${fmtN(p.already)}</b><span>${t('k_already')}</span></div>
     <div class="kpi ${p.items.length ? 'accent' : 'good'}"><b>${fmtN(p.items.length)}</b><span>${t('k_new', gb(p.bytes))}</span></div>
   </div>`;
+  if (p.unread.length) html += `<div class="panel badbox"><h3>${t('plan_unread')}</h3><div style="margin-bottom:8px">${t('v_unread_sub')}</div>
+    <div class="scroll small">${p.unread.map(esc).join('<br>')}</div></div>`;
   if (p.items.length) {
     const byDay = {};
     // Preview strip: the day's JPEG/HEIF shots, or its RAWs when shot RAW-only.
@@ -493,7 +498,9 @@ function viewImport(main) {
       : `<span class="mut">${t('backup_off')}</span> · <button class="link" id="goBackup">${t('backup_setup')}</button>`}</div>
     <div class="row"><button class="btn primary" id="doImport" ${state.busy ? 'disabled' : ''}>${t('do_import', files(p.items.length), gb(p.bytes))}</button>
     <button class="btn" id="rescan" ${state.busy ? 'disabled' : ''}>${t('rescan')}</button></div>`;
-  } else if (!state.report) {
+  } else if (!p.total) {
+    if (!p.unread.length) html += `<div class="panel warnbox">${t('v_empty')}</div>`;
+  } else if (!state.report && !p.unread.length) {
     html += `<div class="panel okbox"><h3>${t('all_in_lib')}</h3>
       <div class="row" style="margin-top:8px"><button class="btn" id="goVerify">${t('verify_sums')}</button></div></div>`;
   }
@@ -528,7 +535,7 @@ function bindImport(main) {
   $('#mindful', main)?.addEventListener('change', e => setMindful(e.target.checked));
   $('#goMindful', main)?.addEventListener('click', () => {
     const M = state.mindful;
-    M?.items.length && M.i < M.items.length ? go('mindful') : startMindful(state.report.photos);
+    M?.items.length ? go('mindful') : startMindful(state.report.photos);
   });
   $('#rescan', main)?.addEventListener('click', () => { state.plan = null; scan(); });
   $('#goBackup', main)?.addEventListener('click', () => go('settings'));
@@ -541,6 +548,7 @@ function bindImport(main) {
 
 function runVerify() {
   return task('verify', t('task_verify'), async () => {
+    state.verify = null;   // a failed check must not leave the last green result on screen
     state.verify = await invoke('verify_card', { card: state.card, library: state.lib });
   });
 }
@@ -551,15 +559,19 @@ function viewVerify(main) {
   html += cardBox();
   const v = state.verify;
   if (v) {
-    if (!v.missing.length) {
+    if (v.unread.length || !v.card_files) {
+      html += `<div class="panel badbox"><h3>${t(v.unread.length ? 'v_unread' : 'v_empty')}</h3>
+        ${v.unread.length ? `<div style="margin-bottom:8px">${t('v_unread_sub')}</div><div class="scroll small">${v.unread.map(esc).join('<br>')}</div>` : ''}</div>`;
+    }
+    if (v.missing.length) {
+      html += `<div class="panel badbox"><h3>${t('v_bad', files(v.missing.length))}</h3>
+        <div class="scroll small">${v.missing.map(m => `${esc(m.path)} <span class="mut">${gb(m.size)}</span>`).join('<br>')}</div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="goImport">${t('go_import')}</button></div></div>`;
+    } else if (!v.unread.length && v.card_files) {
       html += `<div class="panel okbox"><h3>${t('v_ok')}</h3>
         ${t('v_ok_line', files(v.card_files), gb(v.card_bytes))}
         ${v.only_in_review ? `<div class="panel warnbox" style="margin:12px 0 0">${t('v_review', files(v.only_in_review))}</div>` : ''}
       </div>`;
-    } else {
-      html += `<div class="panel badbox"><h3>${t('v_bad', files(v.missing.length))}</h3>
-        <div class="scroll small">${v.missing.map(m => `${esc(m.path)} <span class="mut">${gb(m.size)}</span>`).join('<br>')}</div>
-        <div class="row" style="margin-top:10px"><button class="btn" id="goImport">${t('go_import')}</button></div></div>`;
     }
     if (v.backup) {
       const b = v.backup;
@@ -583,8 +595,43 @@ function viewVerify(main) {
 function ensureRecs() {
   if (state.recs) return Promise.resolve();
   return task('analyze', t('task_analyze'), async () => {
-    state.recs = await invoke('analyze', { library: state.lib });
+    await analyzeLib();
   });
+}
+// The backend also follows folders renamed outside the app, so everything kept by path is read again.
+async function analyzeLib() {
+  await cullSaving;
+  const recs = await invoke('analyze', { library: state.lib });
+  await Promise.all([loadMeta(), loadStars(), loadCull()]);
+  state.recs = recs;
+}
+
+// ---------- culling decisions ----------
+// Kept in the library's cull.json after every step, so quitting, changing folder or language loses nothing.
+
+let cullSaving = Promise.resolve();
+function saveCull() {
+  const C = state.cull, M = state.mindful;
+  const args = { library: state.lib, cull: { dupes: Object.fromEntries(C.dupes), blurry: Object.fromEntries(C.blurry), kept: [...C.kept],
+    mindful: M ? M.items.map(r => [relPath(r.path), M.dec.get(r.path) || '']) : [] } };
+  return (cullSaving = cullSaving.then(() => invoke('save_cull', args)).catch(showError));
+}
+async function loadCull() {
+  await cullSaving;
+  const c = await invoke('get_cull', { library: state.lib });
+  state.cull = { dupes: new Map(Object.entries(c.dupes)), blurry: new Map(Object.entries(c.blurry)), kept: new Set(c.kept) };
+  state.dupes.groups = [];
+  state.blurry.stale = true;
+  const sep = state.lib.includes('\\') ? '\\' : '/';
+  const items = c.mindful.map(([p, d]) => [state.lib + sep + p, d]);
+  state.mindful = items.length ? mindfulPass(items.map(([p]) => p), new Map(items.filter(([, d]) => d))) : null;
+  // Up to 0.5.0 blurry shots kept for good were remembered by the webview.
+  const old = 'blurry-kept:' + state.lib;
+  if (ls(old)) {
+    try { JSON.parse(ls(old)).forEach(p => state.cull.kept.add(relPath(p))); } catch {}
+    await saveCull();
+    localStorage.removeItem(old);
+  }
 }
 
 function folders() {
@@ -646,11 +693,50 @@ function findBursts(recs) {
   }));
 }
 
+// A burst counts as seen once it was on screen; its choice is then kept per shot as "keep" or "out", and as "done"
+// after it was applied, so an applied burst never comes back.
+const markOf = r => state.cull.dupes.get(relPath(r.path));
+const burstSeen = g => g.items.every(markOf);
+const burstDone = g => g.items.every(r => markOf(r) === 'done');
 function dupesKeep(g) {
-  return state.dupes.keep[g.key] ?? [g.best];
+  const kept = g.items.filter(r => ['keep', 'done'].includes(markOf(r))).map(r => r.path);
+  return kept.length || burstSeen(g) ? kept : [g.best];
 }
-function dupesRejected() {
-  return state.dupes.groups.flatMap(g => g.items.filter(r => !dupesKeep(g).includes(r.path)).map(r => r.path));
+function markBurst(g, keep = dupesKeep(g)) {
+  g.items.forEach(r => state.cull.dupes.set(relPath(r.path), keep.includes(r.path) ? 'keep' : 'out'));
+}
+const rejectedIn = groups => groups.flatMap(g => { const k = dupesKeep(g); return g.items.filter(r => !k.includes(r.path)).map(r => r.path); });
+async function applyDupes(groups) {
+  const C = state.cull, out = rejectedIn(groups);
+  const settle = () => {
+    groups.forEach(g => g.items.forEach(r => {
+      const k = relPath(r.path);
+      out.includes(r.path) ? C.dupes.delete(k) : C.dupes.set(k, 'done');
+    }));
+    saveCull();
+    state.dupes.groups = [];
+    badgeMemo.recs = undefined;
+  };
+  if (out.length) return applyMoves('dupes', out, settle);
+  settle();
+  render();
+}
+// The program's choice for bursts nobody looked at: a separate step that says so.
+function applyRest(groups) {
+  confirmBox(t('dupes_rest_q', shots(rejectedIn(groups).length), t('series', groups.length)), t('dupes_rest_sub'), t('move_n', shots(rejectedIn(groups).length)), () => {
+    groups.forEach(g => markBurst(g));
+    applyDupes(groups);
+  });
+}
+function confirmBox(title, text, go, fn) {
+  const el = document.createElement('div');
+  el.className = 'modal-bg';
+  el.innerHTML = `<div class="modal"><h3>${title}</h3><div class="mut">${text}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:18px"><button class="btn" id="cNo">${t('cancel')}</button><button class="btn primary" id="cGo">${go}</button></div></div>`;
+  document.body.appendChild(el);
+  el.onclick = e => { if (e.target === el || e.target.id === 'cNo') el.remove(); };
+  $('#cGo', el).onclick = () => { el.remove(); fn(); };
+  $('#cNo', el).focus();
 }
 
 let dupesApply = null;
@@ -699,14 +785,24 @@ function viewDupes(main) {
   if (!state.recs) return needAnalysis(main, title, sub);
   const D = state.dupes;
   if (!D.groups.length || D.scope !== state.scope.dupes) {
-    D.groups = findBursts(scoped(state.scope.dupes));
+    const all = findBursts(scoped(state.scope.dupes));
+    D.groups = all.filter(g => !burstDone(g));
+    D.hidden = all.length - D.groups.length;
     D.scope = state.scope.dupes;
-    D.i = 0;
-    D.keep = {};
+    D.i = Math.max(0, D.groups.findIndex(g => !burstSeen(g)));
   }
+  const again = D.hidden ? `<button class="link small" id="reset">${t('dupes_again', t('series', D.hidden))}</button>` : '';
+  const bindAgain = () => $('#reset', main)?.addEventListener('click', () => {
+    scoped(state.scope.dupes).forEach(r => { if (markOf(r) === 'done') state.cull.dupes.delete(relPath(r.path)); });
+    saveCull();
+    D.groups = [];
+    badgeMemo.recs = undefined;
+    render();
+  });
   if (!D.groups.length) {
     main.innerHTML = `<h1>${title}</h1><div class="row" style="margin-bottom:20px">${dupesModeSeg()}${scopeSelect('scope', state.scope.dupes)}</div>
-      <div class="empty"><div class="big">${icon('check', 54)}</div><h2>${t('no_dupes')}</h2></div>`;
+      <div class="empty"><div class="big">${icon('check', 54)}</div><h2>${t(D.hidden ? 'all_seen' : 'no_dupes')}</h2>${again}</div>`;
+    bindAgain();
     $('#scope', main).onchange = e => { state.scope.dupes = e.target.value; render(); };
     bindDupesMode(main);
     return;
@@ -714,8 +810,10 @@ function viewDupes(main) {
   main.classList.add('fill');
   D.i = Math.min(D.i, D.groups.length - 1);
   const g = D.groups[D.i];
+  if (!burstSeen(g) && !state.busy) { markBurst(g); saveCull(); }
   const keep = dupesKeep(g);
-  const rej = dupesRejected().length;
+  const seen = D.groups.filter(burstSeen), rest = D.groups.filter(x => !burstSeen(x));
+  const rej = rejectedIn(seen).length;
   main.innerHTML = `
     <div class="rv-head">
       ${dupesModeSeg()}
@@ -725,9 +823,9 @@ function viewDupes(main) {
       ${keep.length ? '' : `<span class="warn-txt">${t('all_out')}</span>`}
       <span class="grow"></span>
       <button class="btn" id="prev">←</button><button class="btn" id="next">→</button>
-      <button class="btn primary" id="apply" ${rej && !state.busy ? '' : 'disabled'}>${t('move_n', shots(rej))}</button>
+      <button class="btn primary" id="apply" ${state.busy ? 'disabled' : ''}>${rej ? t('dupes_seen', shots(rej)) : t('done')}</button>
     </div>
-    ${progressBar(D.i + 1, D.groups.length)}
+    ${progressBar(seen.length, D.groups.length)}
     <div class="rv-stage">${g.items.map((r, j) => `
       <div class="shot zoom ${keep.includes(r.path) ? 'keep' : ''}" data-j="${j}">
         <img class="zimg" data-path="${esc(r.path)}" alt="">
@@ -736,13 +834,16 @@ function viewDupes(main) {
         <span class="fname">${esc(r.name)}</span>
       </div>`).join('')}</div>
     <div class="strip" id="strip">${D.groups.map((x, i) => {
-      const edited = x.key in D.keep, none = !dupesKeep(x).length;
+      const edited = burstSeen(x), none = !dupesKeep(x).length;
       return `<div class="sitem ${i === D.i ? 'cur' : ''} ${none ? 'none' : ''}" data-i="${i}">
         <img data-path="${esc(x.best)}" alt=""><span>${x.items.length}</span>${edited ? '<i></i>' : ''}</div>`;
     }).join('')}</div>
     <div class="rv-foot"><span><kbd>${t('h_click')}</kbd> ${t('h_or')} <kbd>1</kbd>–<kbd>9</kbd> ${t('h_toggle')}</span>
       <span><kbd>←</kbd> <kbd>→</kbd> <kbd>${t('h_space')}</kbd> ${t('h_page')}</span>
-      <span><kbd>${t('h_wheel')}</kbd> ${t('h_zoom_sync')}</span><span><kbd>Z</kbd> ${t('h_hold')}</span></div>`;
+      <span><kbd>${t('h_wheel')}</kbd> ${t('h_zoom_sync')}</span><span><kbd>Z</kbd> ${t('h_hold')}</span><span class="grow"></span>
+      ${again}${rest.length ? `<button class="link small" id="rest" ${state.busy ? 'disabled' : ''}>${t('dupes_rest', t('series', rest.length))}</button>` : ''}</div>`;
+  bindAgain();
+  $('#rest', main)?.addEventListener('click', () => applyRest(rest));
   const stage = $('.rv-stage', main), strip = $('#strip', main);
   fillThumbs(stage, 1400);
   D.groups[D.i + 1]?.items.forEach(r => thumb(r.path, 1400));
@@ -754,7 +855,7 @@ function viewDupes(main) {
   $('#scope', main).onchange = e => { state.scope.dupes = e.target.value; render(); };
   $('#prev', main).onclick = () => stepDupes(-1);
   $('#next', main).onclick = () => stepDupes(1);
-  $('#apply', main).onclick = () => applyMoves('dupes', dupesRejected());
+  $('#apply', main).onclick = () => applyDupes(seen);
   stage.querySelectorAll('.shot').forEach(el => {
     el.onclick = () => toggleDupe(+el.dataset.j);
     el.onmouseenter = () => (hoverPath = g.items[+el.dataset.j].path);
@@ -773,14 +874,15 @@ function toggleDupe(j) {
   const r = g?.items[j];
   if (!r) return;
   const k = dupesKeep(g);
-  state.dupes.keep[g.key] = k.includes(r.path) ? k.filter(p => p !== r.path) : [...k, r.path];
+  markBurst(g, k.includes(r.path) ? k.filter(p => p !== r.path) : [...k, r.path]);
+  saveCull();
   render();
 }
 
 // ---------- blurry ----------
 
-function findBlurry(recs) {
-  if (recs.length < 10) return [];
+function findBlurry(recs, also = () => false) {
+  if (recs.length < 10 && !recs.some(also)) return [];
   const all = (state.recs || []).map(r => r.sharp).sort((a, b) => a - b);
   const p15 = all[Math.floor(all.length * 0.15)];
   const med = {};
@@ -788,18 +890,9 @@ function findBlurry(recs) {
   recs.forEach(r => (by[r.folder] ||= []).push(r.sharp));
   for (const [f, v] of Object.entries(by)) { v.sort((a, b) => a - b); med[f] = v[Math.floor(v.length / 2)]; }
   return recs
-    .filter(r => r.sharp < p15 && r.sharp < 0.35 * med[r.folder])
+    .filter(r => also(r) || (r.sharp < p15 && r.sharp < 0.35 * med[r.folder]))
     .sort((a, b) => a.sharp - b.sharp)
     .map(r => ({ ...r, rel: r.sharp / med[r.folder] }));
-}
-
-// Frames the user swiped right on stay hidden from later passes.
-const keptKey = () => 'blurry-kept:' + state.lib;
-function loadKept() {
-  try { return new Set(JSON.parse(ls(keptKey(), '[]'))); } catch { return new Set(); }
-}
-function saveKept(set) {
-  lsSet(keptKey(), JSON.stringify([...set]));
 }
 
 function viewBlurry(main) {
@@ -807,12 +900,16 @@ function viewBlurry(main) {
   if (!state.recs) return needAnalysis(main, title, sub);
   const B = state.blurry;
   if (B.scope !== state.scope.blurry || B.stale) {
-    B.kept = loadKept();
-    const found = findBlurry(scoped(state.scope.blurry));
-    B.hidden = found.filter(r => B.kept.has(r.path)).length;
-    B.items = found.filter(r => !B.kept.has(r.path));
-    B.i = 0;
-    B.dec = new Map();
+    // Decided earlier but not applied: these come first, so the pass goes on where it stopped and ⌫ still works.
+    const C = state.cull, decided = r => C.blurry.has(relPath(r.path));
+    const found = findBlurry(scoped(state.scope.blurry), decided);
+    B.hidden = found.filter(r => C.kept.has(relPath(r.path))).length;
+    const open = found.filter(r => !C.kept.has(relPath(r.path)));
+    B.items = [...open.filter(decided), ...open.filter(r => !decided(r))];
+    B.dec = new Map(open.filter(decided).map(r => [r.path, C.blurry.get(relPath(r.path))]));
+    B.i = B.dec.size;
+    B.onDecide = (r, d) => { C.blurry.set(relPath(r.path), d); saveCull(); };
+    B.onBack = r => { C.blurry.delete(relPath(r.path)); saveCull(); };
     B.scope = state.scope.blurry;
     B.stale = false;
     B.loupe = true;
@@ -829,7 +926,7 @@ function viewBlurry(main) {
       ${B.items.length ? progressBar(B.i, B.items.length) : ''}`;
   const bind = () => {
     $('#scope', main).onchange = e => { state.scope.blurry = e.target.value; render(); };
-    $('#reset', main)?.addEventListener('click', () => { saveKept(new Set()); B.stale = true; render(); });
+    $('#reset', main)?.addEventListener('click', () => { state.cull.kept.clear(); saveCull(); B.stale = true; badgeMemo.recs = undefined; render(); });
     $('#apply', main)?.addEventListener('click', applyBlurry);
   };
 
@@ -1016,17 +1113,25 @@ function dragCard(card, S, onClick) {
 
 const mindfulOn = () => ls('mindful') === '1';
 const setMindful = v => lsSet('mindful', v ? '1' : '0');
-function startMindful(photos) {
-  state.mindful = {
-    items: photos.map(p => {
+function mindfulPass(paths, dec = new Map()) {
+  return {
+    items: paths.map(p => {
       const parts = p.split(/[\\/]/);
       return { path: p, name: parts.pop(), folder: parts.pop() };
     }),
-    i: 0,
-    dec: new Map(),
+    i: dec.size,
+    dec,
     outLabel: t('stamp_rej'),
     outHint: t('h_rej'),
+    onDecide: saveCull,
+    onBack: saveCull,
   };
+}
+// Shots of an unfinished pass stay in front of the new ones.
+function startMindful(photos) {
+  const M = state.mindful, old = M ? M.items.map(r => r.path) : [];
+  state.mindful = mindfulPass([...new Set([...old, ...photos])], M?.dec);
+  saveCull();
   go('mindful');
 }
 
@@ -1064,31 +1169,33 @@ function viewMindful(main) {
   $('#apply', main)?.addEventListener('click', applyMindful);
   swipeBind(main, M);
 }
-function applyMindful() {
+async function applyMindful() {
   const M = state.mindful, out = swipeOut(M);
-  if (!out.length) {
-    M.items = M.items.slice(M.i);
-    M.i = 0;
-    M.dec = new Map();
-    if (!M.items.length) { state.mindful = null; go('import'); } else render();
-    return;
-  }
-  // Keep the undecided tail so the pass can continue after an early apply.
-  const done = new Set(M.items.slice(0, M.i).map(r => r.path));
-  M.items = M.items.filter(r => !done.has(r.path));
-  M.i = 0;
-  M.dec = new Map();
-  if (state.report) state.report.photos = state.report.photos.filter(p => !out.includes(p));
-  return applyMoves('rejects', out).then(() => { if (!M.items.length) { state.mindful = null; go('import'); } });
+  let left;
+  const settle = () => {
+    // Keep the undecided tail so the pass can continue after an early apply.
+    left = M.items.slice(M.i).map(r => r.path);
+    if (state.report) state.report.photos = state.report.photos.filter(p => !M.dec.has(p));
+    state.mindful = left.length ? mindfulPass(left) : null;
+    saveCull();
+  };
+  if (!out.length) settle();
+  else if (!(await applyMoves('rejects', out, settle))) return;
+  if (left.length) render(); else go('import');
 }
 
 function applyBlurry() {
-  const B = state.blurry;
-  const keptNow = [...B.dec].filter(([, d]) => d === 'keep').map(([p]) => p);
-  if (keptNow.length) { keptNow.forEach(p => B.kept.add(p)); saveKept(B.kept); }
-  const out = swipeOut(B);
-  if (!out.length) { B.stale = true; return render(); }
-  return applyMoves('blurry', out);
+  const B = state.blurry, C = state.cull, out = swipeOut(B), keep = swipeKept(B);
+  const settle = () => {
+    keep.forEach(p => C.kept.add(relPath(p)));
+    [...out, ...keep].forEach(p => C.blurry.delete(relPath(p)));
+    saveCull();
+    B.stale = true;
+    badgeMemo.recs = undefined;
+  };
+  if (out.length) return applyMoves('blurry', out, settle);
+  settle();
+  render();
 }
 
 // ---------- print ----------
@@ -1440,21 +1547,31 @@ function viewPrintFinal(main) {
     return back();
   }
   const first = todo[0] && pick(todo[0]).format, same = todo.every(r => pick(r).format === first);
-  main.innerHTML = `${top}<p class="sub">${t('print_final_sub')}</p>
+  main.innerHTML = `${top}<p class="sub">${t('print_final_sub')} ${t('print_files_note')}</p>
+    ${todo.length ? '' : `<div class="panel okbox"><h3>${t('print_ready')}</h3><div class="row">${t('print_ready_sub')}<span class="grow"></span>
+      <button class="btn" id="prEditAll">${t('print_edit_all')}</button></div></div>`}
     <div class="row" style="margin-bottom:16px">${todo.length ? `<label class="mut" for="prAll">${t('print_all')}</label>
       <select id="prAll">${same ? '' : '<option selected disabled>—</option>'}${opts(same ? first : null)}</select>` : ''}
       <span class="mut" id="prSum">${summary()}</span><span class="grow"></span>
-      <button class="btn primary" id="prGo" ${state.busy || !todo.length ? 'disabled' : ''}>${t('print_do', shots(todo.length))}</button></div>
+      ${P.album.dir ? `<button class="btn ${todo.length ? '' : 'primary'}" id="prOpen">${icon('folder', 15)} ${revealLabel()}</button>` : ''}
+      ${todo.length ? `<button class="btn primary" id="prGo" ${state.busy ? 'disabled' : ''}>${t('print_do', shots(todo.length))}</button>` : ''}</div>
     <div class="grid prgrid">${items.map((r, i) => { const d = pick(r).done, off = d ? 'disabled' : ''; return `<div class="prc" data-i="${i}">
       <div class="cell"><img data-path="${esc(r.path)}" alt=""><span class="fname">${esc(r.folder)} · ${esc(r.name)}</span>
-        ${d ? `<span class="tag">${t('print_copied')}</span>` : `<button class="prx" title="${t('print_remove')}">✕</button>`}</div>
+        ${d ? `<span class="tag">${t('print_copied')}</span><button class="btn predit">${t('print_edit')}</button>` : `<button class="prx" title="${t('print_remove')}">✕</button>`}</div>
       <div class="prctl"><select ${off} title="${t('print_size')}">${opts(pick(r).format)}</select>
         <span class="step" title="${t('print_copies')}"><button ${off} data-d="-1">−</button><b>${pick(r).copies}</b><button ${off} data-d="1">+</button></span></div></div>`; }).join('')}</div>`;
   back();
   lazyThumbs(main, 640);
   const changed = () => { savePrint(); $('#prSum', main).textContent = summary(); };
   $('#prAll', main)?.addEventListener('change', e => { todo.forEach(r => (pick(r).format = e.target.value)); savePrint(); render(); });
-  $('#prGo', main).onclick = () => exportPrint(todo);
+  $('#prGo', main)?.addEventListener('click', () => exportPrint(todo));
+  $('#prOpen', main)?.addEventListener('click', () => opener.revealItemInDir([state.lib, '_print', P.album.dir].join('/')).catch(showError));
+  const reopen = recs => task('print', t('task_print'), async () => {
+    await printSaving;
+    await invoke('reopen_print', { library: state.lib, id: P.album.id, keys: recs.map(r => relPath(r.path)) });
+    await loadPrint();
+  });
+  $('#prEditAll', main)?.addEventListener('click', () => reopen(items));
   main.querySelectorAll('.prc').forEach(el => {
     const r = items[+el.dataset.i], k = relPath(r.path);
     $('.cell', el).onmouseenter = () => (hoverPath = r.path);
@@ -1464,7 +1581,7 @@ function viewPrintFinal(main) {
       $('.step b', el).textContent = pick(r).copies;
       changed();
     }));
-    if (pick(r).done) return;
+    if (pick(r).done) { $('.predit', el).onclick = () => reopen([r]); return; }
     $('.prx', el).onclick = () => {
       const was = pick(r), album = P.album;
       const put = on => {
@@ -1498,11 +1615,13 @@ function exportPrint(recs) {
 
 // ---------- moves ----------
 
-function applyMoves(kind, paths) {
+// `after` records the applied decisions while the move still counts as running, so no redraw comes in between.
+function applyMoves(kind, paths, after) {
   if (!paths.length) return;
   const folder = folderFor(kind);
   return task('move', t('task_move'), async () => {
     const n = await invoke('move_to_review', { library: state.lib, folder, paths });
+    after?.();
     const gone = new Set(paths);
     if (state.recs) state.recs = state.recs.filter(r => !gone.has(r.path));
     state.dupes.groups = [];
@@ -1513,6 +1632,7 @@ function applyMoves(kind, paths) {
     $('#tReveal', el).onclick = () => opener.revealItemInDir(dir);
     $('#tUndo', el).onclick = undo;
     loadReview().then(updateNav).catch(() => {});
+    return true;
   });
 }
 
@@ -1525,8 +1645,7 @@ function undo() {
     state.dupes.groups = [];
     state.blurry.stale = true;
     toast(t('returned', files(n)));
-    await loadMeta();
-    await invoke('analyze', { library: state.lib }).then(r => (state.recs = r));
+    await analyzeLib();
     loadReview().then(updateNav).catch(() => {});
   });
 }
@@ -1619,7 +1738,7 @@ function restoreSelected(paths) {
     render();
     state.dupes.groups = [];
     state.blurry.stale = true;
-    if (state.recs) state.recs = await invoke('analyze', { library: state.lib });
+    if (state.recs) await analyzeLib();
   });
 }
 
@@ -1764,8 +1883,7 @@ function openShift(paths) {
     if (!s) return;
     task('move', t('task_move'), async () => {
       const n = await invoke('shift_time', { library: state.lib, paths, seconds: s });
-      await loadMeta();
-      state.recs = await invoke('analyze', { library: state.lib });
+      await analyzeLib();
       state.videos = null;
       state.gallery.sel.clear();
       state.gallery.open = null;
@@ -2401,11 +2519,11 @@ function buildNav() {
 let badgeMemo = { recs: null, dupes: 0, blurry: 0 };
 function updateNav() {
   if (state.recs !== badgeMemo.recs) {
-    const kept = loadKept();
+    const { kept } = state.cull;
     badgeMemo = {
       recs: state.recs,
-      dupes: state.recs ? findBursts(state.recs).length : 0,
-      blurry: state.recs ? findBlurry(state.recs).filter(r => !kept.has(r.path)).length : 0,
+      dupes: state.recs ? findBursts(state.recs).filter(g => !burstDone(g)).length : 0,
+      blurry: state.recs ? findBlurry(state.recs).filter(r => !kept.has(relPath(r.path))).length : 0,
     };
   }
   const M = state.mindful, left = M ? M.items.length - M.i : 0;
@@ -2417,7 +2535,7 @@ function updateNav() {
     const el = $('#b-' + v);
     el.textContent = counts[v] ? fmtN(counts[v]) : '';
   });
-  $('#nav [data-view="mindful"]').hidden = !(left > 0 || state.view === 'mindful');
+  $('#nav [data-view="mindful"]').hidden = !(M?.items.length || state.view === 'mindful');
 }
 
 // ---------- routing & keys ----------
@@ -2512,6 +2630,7 @@ addEventListener('keyup', e => {
   setLib(s.library);
   state.backup = s.backup ?? null;
   await loadMeta();
+  await loadCull().catch(showError);
   if (state.view === 'welcome') document.body.classList.add('welcome');
   render();
   loadReview().then(updateNav).catch(() => {});

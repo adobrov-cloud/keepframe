@@ -80,7 +80,10 @@ pub fn walk_media(root: &Path, include_review: bool) -> Vec<PathBuf> {
 /// What on a card has to be imported (and verified before formatting): everything inside DCIM except housekeeping,
 /// plus photos and videos the camera keeps elsewhere (Sony/Panasonic/Canon put video under PRIVATE) with the
 /// metadata files that sit next to those videos.
-pub fn card_files(card: &Path) -> Vec<PathBuf> {
+///
+/// The second list is what could not be read: the app does not know what is in there, so the card is not safe to format.
+pub fn card_files(card: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let mut unread: Vec<String> = vec![];
     let files: Vec<PathBuf> = walkdir::WalkDir::new(card)
         .into_iter()
         .filter_entry(|e| {
@@ -90,7 +93,7 @@ pub fn card_files(card: &Path) -> Vec<PathBuf> {
             let n = e.file_name().to_string_lossy().to_lowercase();
             !n.starts_with('.') && !(e.file_type().is_dir() && SKIP_DIRS.contains(&n.as_str()))
         })
-        .filter_map(Result::ok)
+        .filter_map(|e| e.map_err(|e| unread.push(e.path().unwrap_or(card).to_string_lossy().into())).ok())
         .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
         .filter(|p| {
@@ -106,11 +109,12 @@ pub fn card_files(card: &Path) -> Vec<PathBuf> {
     };
     let video_dirs: std::collections::HashSet<PathBuf> =
         files.iter().filter(|p| is_video(p)).filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
-    files
+    let files = files
         .iter()
         .filter(|p| in_dcim(p) || is_media(p) || p.parent().is_some_and(|d| video_dirs.contains(d)))
         .cloned()
-        .collect()
+        .collect();
+    (files, unread)
 }
 
 pub fn is_review_name(n: &str) -> bool {
@@ -155,20 +159,47 @@ pub fn raw_dir_of(dir: &Path) -> PathBuf {
     dir.join(format!("{} RAW", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
 }
 
-/// Where RAW files of a photo folder may be: inside it (current layout) or beside it (layout before 0.4.2).
-pub fn raw_dirs_of(dir: &Path) -> [PathBuf; 2] {
-    let sibling = dir.with_file_name(format!("{} RAW", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-    [raw_dir_of(dir), sibling]
+fn is_raw_dir_name(name: &str) -> bool {
+    name.ends_with(" RAW")
 }
 
-/// The photo folder a "<folder> RAW" folder belongs to (its parent, or its sibling in the old layout);
-/// any other folder is its own photo folder.
-pub fn photo_dir_of(dir: &Path) -> PathBuf {
+/// "… RAW" folders inside a photo folder. After the photo folder was renamed in Finder its RAW folder still has the
+/// old name, so any "… RAW" folder inside counts.
+fn raw_dirs_inside(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter(|e| is_raw_dir_name(&e.file_name().to_string_lossy())).map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Where RAW files of a photo folder may be: inside it (current layout) or beside it (layout before 0.4.2).
+pub fn raw_dirs_of(dir: &Path) -> Vec<PathBuf> {
+    let mut v = raw_dirs_inside(dir);
+    let sibling = dir.with_file_name(format!("{} RAW", dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    if sibling.is_dir() {
+        v.push(sibling);
+    }
+    v
+}
+
+/// The RAW folder to put files in: the one the photo folder already has, else a new "<folder> RAW".
+pub fn raw_home(dir: &Path) -> PathBuf {
+    let own = raw_dir_of(dir);
+    if own.is_dir() { own } else { raw_dirs_inside(dir).into_iter().next().unwrap_or(own) }
+}
+
+/// The photo folder a "… RAW" folder belongs to: the folder it is in, or its sibling in the old layout, where RAW
+/// folders lay beside the photo folders (always the case right under `root`). Any other folder is its own photo folder.
+pub fn photo_dir_of(dir: &Path, root: &Path) -> PathBuf {
     let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let Some(base) = name.strip_suffix(" RAW") else { return dir.to_path_buf() };
+    let sibling = dir.with_file_name(base);
     match dir.parent() {
-        Some(parent) if parent.file_name().is_some_and(|n| n.to_string_lossy() == base) => parent.to_path_buf(),
-        _ => dir.with_file_name(base),
+        Some(parent) if parent != root && (parent.file_name().is_some_and(|n| n.to_string_lossy() == base) || !sibling.is_dir()) => {
+            parent.to_path_buf()
+        }
+        _ => sibling,
     }
 }
 
@@ -194,6 +225,26 @@ pub fn hash_file(p: &Path) -> io::Result<String> {
         h.update(&buf[..n]);
     }
     Ok(hex::encode(h.finalize()))
+}
+
+/// State file, or the default when there is none. An unreadable one is set aside, never silently overwritten.
+pub fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> T {
+    let Ok(b) = fs::read(p) else { return T::default() };
+    serde_json::from_slice(&b).unwrap_or_else(|_| {
+        let _ = fs::rename(p, p.with_extension(format!("bad-{}.json", chrono::Local::now().format("%Y%m%d%H%M%S"))));
+        T::default()
+    })
+}
+
+/// Written next to the old file and swapped in, so a crash or a full disk leaves the old one whole.
+pub fn write_json<T: serde::Serialize>(p: &Path, v: &T) -> Result<(), String> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = p.with_extension(format!("part{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let res = fs::write(&tmp, serde_json::to_vec(v).map_err(err)?).and_then(|_| fs::rename(&tmp, p)).map_err(err);
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
 }
 
 pub fn state_dir(lib: &Path) -> PathBuf {
@@ -240,12 +291,44 @@ mod raw_dir_tests {
     use super::*;
 
     #[test]
-    fn raw_folder_lives_inside_the_day() {
-        let day = Path::new("/lib/2026-12-06");
-        assert_eq!(raw_dir_of(day), Path::new("/lib/2026-12-06/2026-12-06 RAW"));
-        assert_eq!(raw_dirs_of(day)[1], Path::new("/lib/2026-12-06 RAW"));
-        assert_eq!(photo_dir_of(Path::new("/lib/2026-12-06/2026-12-06 RAW")), day);
-        assert_eq!(photo_dir_of(Path::new("/lib/2026-12-06 RAW")), day);
-        assert_eq!(photo_dir_of(day), day);
+    fn raw_folder_follows_its_photos() {
+        let lib = test_dir("raw");
+        let mk = |p: &str| { let d = lib.join(p); fs::create_dir_all(&d).unwrap(); d };
+        let day = mk("2026-12-06");
+        let raw = mk("2026-12-06/2026-12-06 RAW");
+        assert_eq!(raw_dir_of(&day), raw);
+        assert_eq!(raw_dirs_of(&day), [raw.clone()]);
+        assert_eq!(photo_dir_of(&raw, &lib), day);
+        assert_eq!(photo_dir_of(&day, &lib), day);
+        // Layout before 0.4.2: side by side.
+        let (old, old_raw) = (mk("25 Oct"), mk("25 Oct RAW"));
+        assert_eq!(raw_dirs_of(&old), [old_raw.clone()]);
+        assert_eq!(photo_dir_of(&old_raw, &lib), old);
+        assert_eq!(photo_dir_of(&lib.join("1 Nov RAW"), &lib), lib.join("1 Nov"));
+        // The day folder was renamed in Finder, its RAW folder was not.
+        let named = lib.join("2026-12-06 Athens");
+        fs::rename(&day, &named).unwrap();
+        let raw = named.join("2026-12-06 RAW");
+        assert_eq!(raw_dirs_of(&named), [raw.clone()]);
+        assert_eq!(raw_home(&named), raw);
+        assert_eq!(photo_dir_of(&raw, &lib), named);
     }
+
+    #[test]
+    fn broken_state_is_set_aside() {
+        let p = test_dir("json").join("x.json");
+        write_json(&p, &vec![1, 2]).unwrap();
+        assert_eq!(read_json::<Vec<i32>>(&p), [1, 2]);
+        fs::write(&p, b"[1,").unwrap();
+        assert!(read_json::<Vec<i32>>(&p).is_empty() && !p.exists());
+        assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+    }
+}
+
+/// A fresh folder for one test.
+#[cfg(test)]
+pub fn test_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("kf-{name}-{}-{}", std::process::id(), chrono::Local::now().timestamp_micros()));
+    fs::create_dir_all(&d).unwrap();
+    d
 }

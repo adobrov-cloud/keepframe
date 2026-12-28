@@ -1,4 +1,5 @@
 mod analyze;
+mod cull;
 mod import;
 mod meta;
 mod preview;
@@ -257,6 +258,21 @@ fn set_stars(library: String, paths: Vec<String>, on: bool) -> Result<Vec<String
 }
 
 #[tauri::command]
+fn get_cull(library: String) -> cull::Cull {
+    cull::load(Path::new(&library))
+}
+
+#[tauri::command]
+fn save_cull(library: String, cull: cull::Cull) -> Result<(), String> {
+    cull::save(Path::new(&library), &cull)
+}
+
+#[tauri::command]
+fn reopen_print(library: String, id: String, keys: Vec<String>) -> Result<(), String> {
+    print::reopen(Path::new(&library), &id, &keys)
+}
+
+#[tauri::command]
 fn get_print(library: String) -> print::Store {
     print::load(Path::new(&library))
 }
@@ -321,7 +337,10 @@ pub fn run() {
             set_meta,
             shift_time,
             exact_copies,
+            get_cull,
+            save_cull,
             get_print,
+            reopen_print,
             save_print_album,
             delete_print_album,
             export_print,
@@ -337,6 +356,78 @@ pub fn run() {
 mod tests {
     use std::path::Path;
 
+    /// A part of the card that can't be opened, a backup drive that goes away, a folder renamed in Finder.
+    #[cfg(unix)]
+    #[test]
+    fn trouble() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let app = tauri::test::mock_app();
+        let h = app.handle();
+        let d = crate::util::test_dir("trouble");
+        let (card, lib, backup) = (d.join("card"), d.join("lib"), d.join("backup"));
+        let dcim = card.join("DCIM/100_FUJI");
+        for p in [&dcim, &card.join("DCIM/101_FUJI"), &lib] { fs::create_dir_all(p).unwrap(); }
+        let img = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 90]));
+        for n in ["A.JPG", "B.JPG"] { img.save_with_format(dcim.join(n), image::ImageFormat::Jpeg).unwrap(); }
+        fs::write(dcim.join("A.RAF"), b"raw").unwrap();
+        fs::write(card.join("DCIM/101_FUJI/C.JPG"), b"unseen").unwrap();
+        let s = |p: &Path| p.to_string_lossy().to_string();
+
+        let shut = card.join("DCIM/101_FUJI");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0)).unwrap();
+        let plan = crate::import::scan(h, &s(&card), &s(&lib), 0).unwrap();
+        assert_eq!((plan.items.len(), plan.unread.len()), (3, 1));
+        let mut rep = None;
+        // The backup drive is there at the start and gone at the first copy.
+        fs::create_dir_all(&backup).unwrap();
+        let items = plan.items;
+        let gone = d.join("gone");
+        fs::rename(&backup, &gone).unwrap();
+        std::os::unix::fs::symlink(&gone, &backup).unwrap();
+        fs::set_permissions(&gone, fs::Permissions::from_mode(0o500)).unwrap();
+        rep.replace(crate::import::run(h, items, &s(&lib), Some(s(&backup)), 0).unwrap());
+        let rep = rep.unwrap();
+        assert_eq!((rep.copied, rep.backup_copied, rep.backup_failed.len()), (3, 0, 3), "every missing second copy is reported");
+        let v = crate::verify::run(h, &s(&card), &s(&lib), None).unwrap();
+        assert_eq!((v.card_files, v.missing.len(), v.unread.len()), (3, 0, 1), "an unread folder must block formatting");
+        assert!(crate::verify::run(h, &s(&card), &s(&card.join("x")), None).is_err());
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&gone, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Rename the day folder outside the app: the RAW, the favourite, the rating, the album and decisions follow.
+        let cache = d.join("cache");
+        let recs = crate::analyze::run(h, &cache, &s(&lib)).unwrap();
+        assert_eq!(recs.len(), 2);
+        let day = recs[0].folder.clone();
+        let a = lib.join(&day).join("A.JPG");
+        crate::review::set_stars(&s(&lib), &[s(&a)], true).unwrap();
+        crate::meta::set(&s(&lib), &[s(&a)], Some(4), None).unwrap();
+        let key = format!("{day}/A.JPG");
+        let pick = crate::print::Pick { format: "10x15".into(), copies: 1, done: false, files: vec![] };
+        crate::print::save_album(&lib, crate::print::Album { id: "1".into(), folders: vec![day.clone()], picks: [(key.clone(), pick)].into(), ..Default::default() }).unwrap();
+        crate::cull::save(&lib, &crate::cull::Cull { blurry: [(key, "keep".into())].into(), ..Default::default() }).unwrap();
+        let named = format!("{day} Athens");
+        fs::rename(lib.join(&day), lib.join(&named)).unwrap();
+        let recs = crate::analyze::run(h, &cache, &s(&lib)).unwrap();
+        assert_eq!(recs.len(), 2, "the RAW must not turn into a shot of its own");
+        assert!(recs.iter().all(|r| r.folder == named));
+        let (a, key) = (lib.join(&named).join("A.JPG"), format!("{named}/A.JPG"));
+        assert_eq!(crate::meta::raws_of(&a).len(), 1);
+        assert_eq!(crate::review::stars(&s(&lib)), [key.clone()]);
+        assert_eq!(crate::meta::load(&lib)[&key].rating, 4);
+        let al = &crate::print::load(&lib).albums[0];
+        assert!(al.folders == [named.clone()] && al.picks.contains_key(&key));
+        assert!(crate::cull::load(&lib).blurry.contains_key(&key));
+        // The RAW still travels to review and back into the RAW folder it came from.
+        // JPG + RAF + the XMP written by the rating
+        assert_eq!(crate::review::move_to_review(&s(&lib), "_review (rejects)", vec![s(&a)]).unwrap(), 3);
+        let back = crate::review::list_review(&s(&lib));
+        assert_eq!((back.len(), back[0].raws), (1, 1));
+        crate::review::restore(&s(&lib), vec![back[0].path.clone()]).unwrap();
+        assert!(a.exists() && lib.join(&named).join(format!("{day} RAW/A.RAF")).exists());
+    }
+
     /// End-to-end on real files: PS_CARD (folder with DCIM) and PS_LIB (scratch library).
     #[test]
     fn pipeline() {
@@ -344,7 +435,7 @@ mod tests {
         let app = tauri::test::mock_app();
         let h = app.handle();
 
-        let mut on_card: Vec<_> = crate::util::card_files(Path::new(&card))
+        let mut on_card: Vec<_> = crate::util::card_files(Path::new(&card)).0
             .iter().map(|p| p.strip_prefix(&card).unwrap().to_string_lossy().to_string()).collect();
         on_card.sort();
         println!("card files: {on_card:?}");
@@ -366,7 +457,7 @@ mod tests {
         println!("verify backup: matched={} missing={}", b.matched, b.missing.len());
         assert!(b.missing.is_empty());
         println!("verify: files={} matched={} missing={} only_review={}", v.card_files, v.matched, v.missing.len(), v.only_in_review);
-        assert!(v.missing.is_empty());
+        assert!(v.missing.is_empty() && v.unread.is_empty());
 
         let t0 = std::time::Instant::now();
         let recs = crate::analyze::run(h, &Path::new(&lib).join(".thumbcache"), &lib).unwrap();

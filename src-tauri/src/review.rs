@@ -16,11 +16,11 @@ fn journal_file(lib: &Path) -> PathBuf {
 }
 
 fn load(lib: &Path) -> Journal {
-    fs::read(journal_file(lib)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read_json(&journal_file(lib))
 }
 
 fn save(lib: &Path, j: &Journal) -> Result<(), String> {
-    fs::write(journal_file(lib), serde_json::to_vec(j).map_err(err)?).map_err(err)
+    write_json(&journal_file(lib), j)
 }
 
 /// Append one undoable batch of moves to the journal.
@@ -31,6 +31,12 @@ pub fn record(lib: &Path, batch: Batch) -> Result<(), String> {
     let mut j = load(lib);
     j.batches.push(batch);
     save(lib, &j)
+}
+
+/// A move failed half-way: what was already moved stays undoable.
+fn stopped(lib: &Path, batch: Batch, e: String) -> Result<usize, String> {
+    record(lib, batch)?;
+    Err(e)
 }
 
 /// Move a file and let its rating/label/favourite follow.
@@ -61,10 +67,12 @@ pub fn move_to_review(lib: &str, folder: &str, paths: Vec<String>) -> Result<usi
         let Some(parent_rel) = rel.parent() else { continue };
         let mut pairs = vec![(src.clone(), root.join(rel))];
 
-        let [inside, beside] = raw_dirs_of(parent_rel);
         let st = stem(&src);
+        let mut dirs: Vec<(PathBuf, bool)> =
+            raw_dirs_of(&lib.join(parent_rel)).iter().filter_map(|d| Some((d.strip_prefix(lib).ok()?.to_path_buf(), false))).collect();
+        dirs.push((parent_rel.to_path_buf(), true));
         // RAW files and XMP sidecars travel with the photo.
-        for (dir_rel, raw_only) in [(inside, false), (beside, false), (parent_rel.to_path_buf(), true)] {
+        for (dir_rel, raw_only) in dirs {
             if let Ok(rd) = fs::read_dir(lib.join(&dir_rel)) {
                 for e in rd.flatten() {
                     let q = e.path();
@@ -79,7 +87,10 @@ pub fn move_to_review(lib: &str, folder: &str, paths: Vec<String>) -> Result<usi
             if !from.exists() {
                 continue;
             }
-            let to = move_file(lib, &from, to.parent().unwrap())?;
+            let to = match move_file(lib, &from, to.parent().unwrap()) {
+                Ok(to) => to,
+                Err(e) => return stopped(lib, batch, e),
+            };
             batch.push((from.to_string_lossy().into(), to.to_string_lossy().into()));
         }
     }
@@ -174,7 +185,7 @@ pub fn list_review(lib: &str) -> Vec<ReviewItem> {
             // A RAW rides along with its photo; only RAW-only shots are listed on their own.
             if is_raw(&p) {
                 let dir = p.parent().unwrap();
-                let base = photo_dir_of(dir);
+                let base = photo_dir_of(dir, &root);
                 if photos.contains(&(base, stem(&p))) || photos.contains(&(dir.to_path_buf(), stem(&p))) {
                     continue;
                 }
@@ -189,7 +200,7 @@ pub fn list_review(lib: &str) -> Vec<ReviewItem> {
                 kind: kind.clone(),
                 dir: root.file_name().unwrap().to_string_lossy().into(),
                 // A RAW-only shot belongs to its day folder, not to the "… RAW" folder inside it.
-                folder: photo_dir_of(parent).strip_prefix(&root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default(),
+                folder: photo_dir_of(parent, &root).strip_prefix(&root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default(),
                 name: p.file_name().unwrap().to_string_lossy().into(),
                 size: fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
                 raws: raws.len() as u32,
@@ -231,14 +242,17 @@ pub fn restore(lib: &str, paths: Vec<String>) -> Result<usize, String> {
         // RAWs go back into the day folder's "… RAW" folder, wherever they waited in review.
         for raw_src in raw_dirs_of(src.parent().unwrap()) {
             for q in raws_for(&raw_src, &stem(&src)).into_iter().chain(sidecars_in(&raw_src, &stem(&src), &src)) {
-                pairs.push((q, raw_dir_of(&dest_dir)));
+                pairs.push((q, raw_home(&dest_dir)));
             }
         }
         for (from, dir) in pairs {
             if !from.exists() {
                 continue;
             }
-            let to = move_file(lib, &from, &dir)?;
+            let to = match move_file(lib, &from, &dir) {
+                Ok(to) => to,
+                Err(e) => return stopped(lib, batch, e),
+            };
             batch.push((from.to_string_lossy().into(), to.to_string_lossy().into()));
         }
     }
@@ -253,7 +267,7 @@ fn stars_file(lib: &Path) -> PathBuf {
 
 /// Favourite shots, as library-relative paths (so they survive a trip to review and back).
 pub fn stars(lib: &str) -> Vec<String> {
-    fs::read(stars_file(Path::new(lib))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read_json(&stars_file(Path::new(lib)))
 }
 
 pub fn set_stars(lib: &str, paths: &[String], on: bool) -> Result<Vec<String>, String> {
@@ -265,6 +279,10 @@ pub fn set_stars(lib: &str, paths: &[String], on: bool) -> Result<Vec<String>, S
             v.push(rel);
         }
     }
-    fs::write(stars_file(Path::new(lib)), serde_json::to_vec(&v).map_err(err)?).map_err(err)?;
+    save_stars(Path::new(lib), &v)?;
     Ok(v)
+}
+
+pub fn save_stars(lib: &Path, v: &[String]) -> Result<(), String> {
+    write_json(&stars_file(lib), &v)
 }

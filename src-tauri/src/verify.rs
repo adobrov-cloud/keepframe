@@ -51,6 +51,8 @@ pub struct Report {
     pub card_bytes: u64,
     pub matched: usize,
     pub missing: Vec<Missing>,
+    /// Folders and files on the card that could not be read. Not safe to format while there are any.
+    pub unread: Vec<String>,
     pub only_in_review: usize,
     pub checksum_file: String,
     pub backup: Option<BackupCheck>,
@@ -97,9 +99,13 @@ fn hash_tree<R: tauri::Runtime>(app: &AppHandle<R>, lib: &Path, root: &Path, cac
 pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, backup: Option<String>) -> Result<Report, String> {
     let card = Path::new(card);
     let lib = Path::new(lib);
+    // A library or backup on the card itself would be compared with itself.
+    if lib.starts_with(card) || backup.as_ref().is_some_and(|b| Path::new(b).starts_with(card)) {
+        return Err("@err_lib_on_card".into());
+    }
 
     // 1. Card: everything the import takes, i.e. all of the user's files, not only known formats.
-    let card_files = card_files(card);
+    let (card_files, mut unread) = card_files(card);
     let card_total: u64 = card_files.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.len()).sum();
     let done = AtomicU64::new(0);
     let card_hashes: Vec<(String, u64, String)> = card_files
@@ -114,7 +120,8 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, backup:
         })
         .collect();
     if card_hashes.len() != card_files.len() {
-        return Err("@err_card_read".into());
+        let read: std::collections::HashSet<&str> = card_hashes.iter().map(|(p, _, _)| p.as_str()).collect();
+        unread.extend(card_files.iter().map(|p| p.to_string_lossy().to_string()).filter(|p| !read.contains(p.as_str())));
     }
 
     // 2. Library: hash what is new since the last run.
@@ -184,6 +191,7 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, backup:
         card_bytes: card_total,
         matched: card_hashes.len() - missing.len(),
         missing,
+        unread,
         only_in_review,
         checksum_file: sums.to_string_lossy().to_string(),
     })

@@ -40,6 +40,8 @@ pub struct Plan {
     pub bytes: u64,
     pub items: Vec<Item>,
     pub days: Vec<Day>,
+    /// Folders and files on the card that could not be read; the plan does not know what is in them.
+    pub unread: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -63,7 +65,7 @@ pub fn scan<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, offset
     let card = Path::new(card);
     let lib = Path::new(lib);
     emit(app, "scan", 0, 0, "@scan_card");
-    let files = card_files(card);
+    let (files, mut unread) = card_files(card);
 
     emit(app, "scan", 0, 0, "@scan_lib");
     let have: HashSet<(String, u64)> = walk_files(lib, true)
@@ -87,14 +89,20 @@ pub fn scan<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, offset
     let mut items = Vec::new();
     let mut already = 0;
     for p in &files {
-        let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let Ok(size) = fs::metadata(p).map(|m| m.len()) else {
+            unread.push(p.to_string_lossy().into());
+            continue;
+        };
         let name = p.file_name().unwrap().to_string_lossy().to_string();
         if have.contains(&(name.to_lowercase(), size)) {
             already += 1;
             continue;
         }
         let dt = jpg_dates.get(&stem(p)).cloned().or_else(|| mtime_local(p));
-        let Some(dt) = dt.map(|d| d + Duration::seconds(offset)) else { continue };
+        let Some(dt) = dt.map(|d| d + Duration::seconds(offset)) else {
+            unread.push(p.to_string_lossy().into());
+            continue;
+        };
         let kind = if is_raw(p) {
             "raw"
         } else if is_video(p) {
@@ -141,6 +149,7 @@ pub fn scan<R: tauri::Runtime>(app: &AppHandle<R>, card: &str, lib: &str, offset
         bytes: items.iter().map(|i| i.size).sum(),
         items,
         days,
+        unread,
     })
 }
 
@@ -217,12 +226,15 @@ pub fn run<R: tauri::Runtime>(app: &AppHandle<R>, items: Vec<Item>, lib: &str, b
                 }
                 imported.push(dst.clone());
                 // Second copy, made from the fresh library copy so the card is read only once.
-                if let Some(b) = backup.as_ref().filter(|b| b.is_dir()) {
+                if let Some(b) = backup.as_ref().filter(|_| !rep.backup_unavailable) {
                     let bdir = b.join(&it.dest_dir);
                     let bdst = bdir.join(dst.file_name().unwrap());
                     let same = fs::metadata(&bdst).map(|m| m.len() == it.size).unwrap_or(false);
                     let res = if same {
                         Ok(())
+                    } else if !b.is_dir() {
+                        // The drive went away half-way; without this check its folder would be made anew on the system disk.
+                        Err("@err_no_backup".to_string())
                     } else {
                         fs::create_dir_all(&bdir).map_err(err).and_then(|_| copy_verified(&dst, &bdst)).and_then(|h| {
                             if h == hash { Ok(()) } else { Err("@err_checksum".to_string()) }
